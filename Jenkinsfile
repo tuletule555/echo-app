@@ -7,13 +7,6 @@ pipeline {
         timestamps()
     }
 
-    triggers {
-        // 每 2 分钟轻量检查一次 GitHub main 分支是否有新提交（无需公网 Webhook 也能自动触发）
-        pollSCM('H/2 * * * *')
-        // 同时兼容 GitHub Webhook 推送秒级触发（https://jenkins.mthgh.icu/github-webhook/）
-        githubPush()
-    }
-
     parameters {
         string(
             name: 'DEPLOY_DIR',
