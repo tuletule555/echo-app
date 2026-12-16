@@ -8,22 +8,94 @@ export interface ParsedParagraph {
   mood?: string;
 }
 
-const SPEAKER_TAG_RE = /^\s*\[\[\s*(?:speaker|说话人)\s*[:：]\s*([^\]|]+?)(?:\s*\|\s*(?:mood|情绪)\s*[:：]\s*([^\]]+?))?\s*\]\]\s*/i;
+const SPEAKER_TAG_RE =
+  /^\s*\[\[\s*(?:speaker|说话人)\s*[:：]\s*([^\]|]+?)(?:\s*\|\s*(?:mood|情绪)\s*[:：]\s*([^\]]+?))?\s*\]\]\s*/i;
 const MOOD_TAG_RE = /\[\[\s*(?:mood|情绪)\s*[:：]\s*([^\]]+?)\s*\]\]\s*/gi;
 const ANY_IMPLICIT_TAG_RE = /\[\[\s*(?:speaker|说话人|mood|情绪)\s*[:：][^\]]*\]\]\s*/gi;
-const PARTIAL_TAIL_TAG_RE = /\[\[[^\]]*$/;
+const CHOICES_BLOCK_RE = /\s*\[\[\s*choices\s*\]\]([\s\S]*?)(?:\[\[\s*\/\s*choices\s*\]\]|$)/i;
+const PARTIAL_TAIL_TAG_RE = /\s*\[\[[^\]]*$/;
 
 /**
- * Strip implicit `[[speaker:xxx]]` / `[[mood:xxx]]` protocol tags in real time during SSE streaming
- * so raw metadata tags never flash into the novel prose UI.
+ * Strip implicit `[[speaker:xxx]]`, `[[mood:xxx]]`, and `[[choices]]...[[/choices]]`
+ * protocol tags in real time during SSE streaming so raw metadata tags never flash into prose.
  */
 export function stripImplicitTagsForDisplay(text: string): string {
   if (!text) return '';
   return text
+    .replace(CHOICES_BLOCK_RE, '')
     .replace(ANY_IMPLICIT_TAG_RE, '')
     .replace(PARTIAL_TAIL_TAG_RE, '')
     .replace(/\n{3,}/g, '\n\n')
     .trimStart();
+}
+
+/**
+ * Extract 3 plot choices from an implicit `[[choices]]A|B|C[[/choices]]` footer
+ * and return the clean remaining prose.
+ */
+export function extractChoicesFromOutput(rawText: string): {
+  prose: string;
+  choices: string[];
+} {
+  if (!rawText) return { prose: '', choices: [] };
+  const match = rawText.match(CHOICES_BLOCK_RE);
+  if (!match) return { prose: rawText, choices: [] };
+
+  const rawChoices = (match[1] || '').trim();
+  const prose = rawText.replace(CHOICES_BLOCK_RE, '').trim();
+
+  let parts: string[] = [];
+  if (rawChoices.includes('|') || rawChoices.includes('｜')) {
+    parts = rawChoices.split(/[|｜]/);
+  } else {
+    parts = rawChoices.split('\n');
+  }
+
+  const choices = parts
+    .map((s) =>
+      s
+        .replace(/^\s*(?:[-*•]|(?:\d+[.、)）]))\s*/, '')
+        .replace(/^["'「『]|["'」』]$/g, '')
+        .trim()
+    )
+    .filter((s) => s.length >= 2)
+    .slice(0, 3);
+
+  return { prose, choices };
+}
+
+/**
+ * Parse a dedicated on-demand choices response (supports `[[choices]]`, JSON array, or numbered list).
+ */
+export function parseStandaloneChoices(rawText: string): string[] {
+  const fromTag = extractChoicesFromOutput(rawText);
+  if (fromTag.choices.length > 0) return fromTag.choices;
+
+  const trimmed = rawText.trim();
+  const jsonMatch = trimmed.match(/\[[\s\S]*\]/);
+  if (jsonMatch) {
+    try {
+      const arr = JSON.parse(jsonMatch[0]) as unknown[];
+      const valid = arr
+        .filter((x): x is string => typeof x === 'string' && x.trim().length >= 2)
+        .map((x) => x.trim())
+        .slice(0, 3);
+      if (valid.length) return valid;
+    } catch {
+      // fall through
+    }
+  }
+
+  return trimmed
+    .split('\n')
+    .map((line) =>
+      line
+        .replace(/^\s*(?:[-*•]|(?:\d+[.、)）]))\s*/, '')
+        .replace(/^["'「『]|["'」』]$/g, '')
+        .trim()
+    )
+    .filter((s) => s.length >= 3 && s.length <= 60)
+    .slice(0, 3);
 }
 
 export function matchCharacterByName(
@@ -48,17 +120,20 @@ function inferSpeakerHeuristically(
   paragraph: string,
   characters: Asset[]
 ): { speaker: string | null; charId: string | null; cleanedText: string } {
-  // Pattern 1: Explicit "角色名：「...」" or "**角色名**：「...」"
-  const prefixMatch = paragraph.match(/^(?:\*\*)?([^\s：:「“"（(]{1,12})(?:\*\*)?[：:]\s*([「“"][\s\S]+)$/);
+  const prefixMatch = paragraph.match(
+    /^(?:\*\*)?([^\s：:「“"（(]{1,12})(?:\*\*)?[：:]\s*([「“"][\s\S]+)$/
+  );
   if (prefixMatch) {
     const matched = matchCharacterByName(prefixMatch[1], characters);
     if (matched.charId) {
-      return { speaker: matched.speaker, charId: matched.charId, cleanedText: prefixMatch[2].trim() };
+      return {
+        speaker: matched.speaker,
+        charId: matched.charId,
+        cleanedText: prefixMatch[2].trim(),
+      };
     }
   }
 
-  // Pattern 2: Short dialogue-only line where a single mounted character is explicitly mentioned nearby
-  // Keep pure narration as speaker=null unless a dialogue quote clearly dominates the line.
   const startsWithQuote = /^[「“"]/.test(paragraph);
   if (!startsWithQuote && /[「“"][^」”"]+[」”"]/.test(paragraph)) {
     const charList = characters.filter((c) => c.type === 'character');
@@ -83,7 +158,8 @@ export function parseMultiParagraphOutput(
   rawText: string,
   characters: Asset[]
 ): ParsedParagraph[] {
-  const normalized = rawText.replace(/\r\n/g, '\n').trim();
+  const withoutChoices = rawText.replace(CHOICES_BLOCK_RE, '');
+  const normalized = withoutChoices.replace(/\r\n/g, '\n').trim();
   if (!normalized) return [];
 
   const blocks = normalized
@@ -91,7 +167,6 @@ export function parseMultiParagraphOutput(
     .map((b) => b.trim())
     .filter(Boolean);
 
-  // If the model separated lines with single newline and speaker tags, split per line too
   const expanded: string[] = [];
   for (const block of blocks) {
     if (block.includes('\n[[') || block.includes('\n「')) {
@@ -104,48 +179,88 @@ export function parseMultiParagraphOutput(
     }
   }
 
-  return expanded.map((block) => {
-    let text = block;
-    let speaker: string | null = null;
-    let charId: string | null = null;
-    let mood: string | undefined;
+  return expanded
+    .map((block) => {
+      let text = block;
+      let speaker: string | null = null;
+      let charId: string | null = null;
+      let mood: string | undefined;
 
-    const tagMatch = text.match(SPEAKER_TAG_RE);
-    if (tagMatch) {
-      const matched = matchCharacterByName(tagMatch[1], characters);
-      speaker = matched.speaker;
-      charId = matched.charId;
-      if (tagMatch[2]) mood = tagMatch[2].trim();
-      text = text.slice(tagMatch[0].length).trim();
-    }
+      const tagMatch = text.match(SPEAKER_TAG_RE);
+      if (tagMatch) {
+        const matched = matchCharacterByName(tagMatch[1], characters);
+        speaker = matched.speaker;
+        charId = matched.charId;
+        if (tagMatch[2]) mood = tagMatch[2].trim();
+        text = text.slice(tagMatch[0].length).trim();
+      }
 
-    text = text
-      .replace(MOOD_TAG_RE, (_, m: string) => {
-        if (!mood) mood = m.trim();
-        return '';
-      })
-      .replace(ANY_IMPLICIT_TAG_RE, '')
-      .trim();
+      text = text
+        .replace(MOOD_TAG_RE, (_, m: string) => {
+          if (!mood) mood = m.trim();
+          return '';
+        })
+        .replace(ANY_IMPLICIT_TAG_RE, '')
+        .trim();
 
-    if (!speaker) {
-      const inferred = inferSpeakerHeuristically(text, characters);
-      speaker = inferred.speaker;
-      charId = inferred.charId;
-      text = inferred.cleanedText;
-    }
+      if (!speaker) {
+        const inferred = inferSpeakerHeuristically(text, characters);
+        speaker = inferred.speaker;
+        charId = inferred.charId;
+        text = inferred.cleanedText;
+      }
 
-    return { text, speaker, charId, mood };
-  }).filter((p) => p.text.length > 0);
+      return { text, speaker, charId, mood };
+    })
+    .filter((p) => p.text.length > 0);
 }
 
 /**
- * Flatten the active chapter StoryTree path into Theater Mode beats.
- * Every node renders identically in Theater; imported long paragraphs with
- * embedded dialogue also inherit inferred speaker attribution cleanly.
+ * Split a long paragraph along natural sentence endings so every Theater Mode
+ * frame fits completely inside the tall glass dialogue box with zero scrollbars.
+ */
+export function paginateTextForTheater(text: string, maxChars = 155): string[] {
+  const clean = text.trim();
+  if (clean.length <= maxChars) return [clean];
+
+  const sentences = clean.match(/[^。！？.!?\n]+[。！？.!?」”"’\u201d]*|\n+/g) ?? [clean];
+  const pages: string[] = [];
+  let buf = '';
+
+  for (const seg of sentences) {
+    const s = seg.trim();
+    if (!s) continue;
+    if (buf && buf.length + s.length > maxChars) {
+      pages.push(buf.trim());
+      buf = s;
+    } else {
+      buf += s;
+    }
+  }
+  if (buf.trim()) pages.push(buf.trim());
+
+  // Hard wrap any mega-sentence lacking punctuation
+  const finalPages: string[] = [];
+  for (const p of pages) {
+    if (p.length <= maxChars + 25) {
+      finalPages.push(p);
+    } else {
+      for (let i = 0; i < p.length; i += maxChars) {
+        finalPages.push(p.slice(i, i + maxChars));
+      }
+    }
+  }
+  return finalPages.length ? finalPages : [clean];
+}
+
+/**
+ * Flatten the active chapter StoryTree path into paginated Theater Mode beats
+ * (zero scrollbars, natural VN pacing).
  */
 export function nodesToTheaterBeats(
   activePath: StoryNode[],
-  characters: Asset[]
+  characters: Asset[],
+  maxCharsPerBeat = 155
 ): TheaterBeat[] {
   const beats: TheaterBeat[] = [];
   for (const node of activePath) {
@@ -164,14 +279,17 @@ export function nodesToTheaterBeats(
       charId = matched.charId;
     }
 
-    beats.push({
-      id: `${node.id}:${v.id}`,
-      nodeId: node.id,
-      variantIdx: node.activeVariantIdx,
-      text: v.text,
-      speaker,
-      charId,
-      mood: v.mood,
+    const pages = paginateTextForTheater(v.text, speaker ? Math.min(130, maxCharsPerBeat) : maxCharsPerBeat);
+    pages.forEach((pageText, pIdx) => {
+      beats.push({
+        id: `${node.id}:${v.id}:${pIdx}`,
+        nodeId: node.id,
+        variantIdx: node.activeVariantIdx,
+        text: pageText,
+        speaker,
+        charId,
+        mood: v.mood,
+      });
     });
   }
   return beats;

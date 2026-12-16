@@ -156,7 +156,7 @@ export const HomeScreen: React.FC = () => {
                     className="btn-glass tactile"
                     style={{ height: 36, padding: '0 14px', fontSize: 12 }}
                   >
-                    导入 / 示例
+                    导入文件
                   </button>
                 </div>
               </div>

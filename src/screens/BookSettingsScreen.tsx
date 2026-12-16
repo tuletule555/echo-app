@@ -655,18 +655,44 @@ export const BookSettingsScreen: React.FC = () => {
               </div>
 
               <div className="set-group-title" style={{ paddingTop: 4, paddingBottom: 0 }}>
-                酒馆扩展兼容 (SillyTavern)
+                小说选项与酒馆兼容 (SillyTavern)
               </div>
               <div
                 className="glass-card"
                 style={{ padding: '14px 15px', display: 'flex', flexDirection: 'column', gap: 12 }}
               >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    paddingBottom: 10,
+                    borderBottom: '0.5px solid var(--divider)',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>续写后自动给出 3 个剧情选项</div>
+                    <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                      开启后每次续写结束自动展示选项；关闭后可在正文底部点按钮按需生成
+                    </div>
+                  </div>
+                  <div
+                    onClick={() =>
+                      updateSettings((s) => ({
+                        ...s,
+                        engine: { ...s.engine, autoChoices: !s.engine.autoChoices },
+                      }))
+                    }
+                    className={`switch ${settings.engine.autoChoices ? 'active' : ''}`}
+                  />
+                </div>
                 {(
                   [
                     ['recursiveLore', '世界书递归扫描', '允许词条内容互相触发关联世界书'],
                     ['charNote', '酒馆角色笔记注入', '自动注入角色卡内嵌的 Character Note'],
                     ['macros', '宏变量 {{user}} / {{char}}', '自动替换酒馆风格占位宏变量'],
-                    ['syncChatMemory', '酒馆对话记忆同步', '一键成章时同步关键线索至本书记忆'],
+                    ['syncChatMemory', '酒馆同步提炼记忆', '在酒馆推进剧情时同步记录关键线索'],
                   ] as Array<[keyof TavernCompatSettings, string, string]>
                 ).map(([k, title, desc]) => (
                   <div

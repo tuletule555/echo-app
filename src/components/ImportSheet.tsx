@@ -27,7 +27,7 @@ export const ImportSheet: React.FC = () => {
   };
 
   const handleDemo = async (
-    kind: 'bundle' | 'character' | 'worldbook' | 'preset' | 'rule' | 'novel'
+    kind: 'character' | 'worldbook' | 'preset' | 'rule' | 'novel'
   ) => {
     setBusy(true);
     try {
@@ -42,7 +42,7 @@ export const ImportSheet: React.FC = () => {
       <label
         className="glass-card tactile"
         style={{
-          padding: '22px 14px',
+          padding: '24px 14px',
           textAlign: 'center',
           borderStyle: 'dashed',
           borderColor: 'var(--accent)',
@@ -59,10 +59,10 @@ export const ImportSheet: React.FC = () => {
           onChange={handleFileChange}
           disabled={busy}
         />
-        <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 5 }}>
+        <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 6 }}>
           {busy ? '正在解析本地文件…' : '选择本地文件解析'}
         </div>
-        <div style={{ fontSize: 11, color: 'var(--ink-muted)', lineHeight: 1.55 }}>
+        <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', lineHeight: 1.6 }}>
           PNG 角色卡 (chara / ccv3) · JSON 世界书 / 预设 / 正则
           <br />
           TXT / MD / EPUB 小说 · 回声本地备份 (.json / .zip)
@@ -70,24 +70,16 @@ export const ImportSheet: React.FC = () => {
       </label>
 
       <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 4 }}>
-        按需载入体验示例（默认保持空书架）
+        快速新建示例资产模板
       </div>
-      <button
-        disabled={busy}
-        onClick={() => handleDemo('bundle')}
-        className="btn-primary tactile"
-        style={{ height: 40, fontSize: 12.5 }}
-      >
-        载入《无名驿·雨夜》完整体验包（含角色与分支）
-      </button>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, paddingBottom: 6 }}>
         <button
           disabled={busy}
           onClick={() => handleDemo('character')}
           className="btn-glass tactile"
           style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
         >
-          + PNG 角色卡
+          + 角色卡模板
         </button>
         <button
           disabled={busy}
@@ -95,7 +87,7 @@ export const ImportSheet: React.FC = () => {
           className="btn-glass tactile"
           style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
         >
-          + 世界书
+          + 世界书模板
         </button>
         <button
           disabled={busy}
@@ -112,14 +104,6 @@ export const ImportSheet: React.FC = () => {
           style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
         >
           + 正则规则
-        </button>
-        <button
-          disabled={busy}
-          onClick={() => handleDemo('novel')}
-          className="btn-glass tactile"
-          style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
-        >
-          + 示例小说
         </button>
       </div>
     </BottomSheet>

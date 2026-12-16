@@ -72,6 +72,7 @@ export interface EngineSettings {
   foldCoT: boolean;
   antiSlop: boolean;
   macroCompat: boolean;
+  autoChoices: boolean;
 }
 
 export interface GlobalSettings {
@@ -224,6 +225,7 @@ export interface Book {
   mountedAssetIds: string[];
   authorsNote: AuthorsNote;
   tavernCompat: TavernCompatSettings;
+  currentChoices?: string[];
   createdAt: number;
   updatedAt: number;
 }
@@ -248,6 +250,7 @@ export interface StoryNode {
   id: string;
   bookId: string;
   chapterId: string;
+  turnId?: string;
   parentId: string | null;
   activeChildId: string | null;
   variants: NodeVariant[];

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useEchoStore } from '@/store/useEchoStore';
 import { getActivePath } from '@/core/narrative/storyTree';
 import { nodesToTheaterBeats } from '@/core/narrative/theaterParser';
+import { useStreamingTypewriter, useVNTypewriter } from '@/hooks/useTypewriter';
 import { PortraitVisual } from '@/components/Avatar';
 import { BottomSheet } from '@/components/BottomSheet';
 
@@ -48,20 +49,32 @@ export const TheaterScreen: React.FC = () => {
   const safeIdx = Math.max(0, Math.min(Math.max(0, beats.length - 1), theaterIdx));
   const currentBeat = beats[safeIdx] ?? null;
 
-  // Auto-advance timer
+  // Classic Visual Novel character-by-character typewriter
+  const { displayedText, isTyping, finishNow } = useVNTypewriter(
+    open && !stream.active && currentBeat ? currentBeat.text : '',
+    `${open ? 'open' : 'closed'}-${currentBeat?.id ?? 'none'}-${safeIdx}`,
+    28
+  );
+
+  // Smooth typewriter while live streaming the next scene
+  const typedStreamText = useStreamingTypewriter(stream.visibleText, open && stream.active);
+
+  // Smart VN auto-advance: wait until typewriter finishes, then pause proportionally to sentence length
   useEffect(() => {
-    if (!open || !theaterAuto) return;
-    const timer = setInterval(() => {
+    if (!open || !theaterAuto || stream.active || isTyping || !currentBeat) return;
+    const pauseMs = Math.max(1300, Math.min(2800, currentBeat.text.length * 22));
+    const timer = window.setTimeout(() => {
       const state = useEchoStore.getState();
+      if (!state.theaterAuto) return;
       if (state.theaterIdx < beats.length - 1) {
         state.setTheaterIdx(state.theaterIdx + 1);
       } else {
         state.setTheaterAuto(false);
         state.showToast('已至本章末尾');
       }
-    }, 2800);
-    return () => clearInterval(timer);
-  }, [open, theaterAuto, beats.length]);
+    }, pauseMs);
+    return () => window.clearTimeout(timer);
+  }, [open, theaterAuto, stream.active, isTyping, safeIdx, beats.length, currentBeat]);
 
   if (!open || !book || !activeChapter) return null;
 
@@ -69,12 +82,19 @@ export const TheaterScreen: React.FC = () => {
     ? assets.find((a) => a.id === currentBeat.charId) ?? null
     : null;
 
-  const handleNext = () => {
+  const hasSpeaker = Boolean(currentBeat?.speaker);
+
+  const handleStageTap = () => {
+    if (stream.active) return;
+    if (isTyping) {
+      finishNow();
+      return;
+    }
     if (safeIdx < beats.length - 1) {
       setTheaterIdx(safeIdx + 1);
     } else {
       setTheaterAuto(false);
-      showToast('已至本章末尾，可点击续写下一段');
+      showToast('已至本章末尾，可轻点右下角「续写下一幕」');
     }
   };
 
@@ -95,7 +115,7 @@ export const TheaterScreen: React.FC = () => {
         style={{
           width: 260,
           height: 260,
-          bottom: 140,
+          bottom: 160,
           left: -60,
           background: 'var(--orb-b)',
           animationDelay: '-4s',
@@ -159,19 +179,20 @@ export const TheaterScreen: React.FC = () => {
 
       {/* Center Stage: Breathing Halo Portrait when a Character is Speaking */}
       <div
-        onClick={handleNext}
+        onClick={handleStageTap}
         style={{
           position: 'relative',
           zIndex: 15,
           flex: 1,
+          minHeight: hasSpeaker ? 210 : 120,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          padding: '12px 24px',
+          padding: '10px 24px',
           cursor: 'pointer',
         }}
       >
-        {currentBeat?.speaker && (
+        {hasSpeaker && currentBeat?.speaker && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
             <div className="th-portrait-halo">
               <PortraitVisual asset={speakerAsset} fallbackName={currentBeat.speaker} />
@@ -188,7 +209,7 @@ export const TheaterScreen: React.FC = () => {
         )}
       </div>
 
-      {/* Bottom Liquid-Glass Dialogue Box */}
+      {/* Bottom Taller Visual-Novel Liquid-Glass Dialogue Box (ZERO Scrollbar) */}
       <div
         style={{
           position: 'relative',
@@ -197,9 +218,12 @@ export const TheaterScreen: React.FC = () => {
         }}
       >
         <div
-          onClick={handleNext}
-          className="th-dialogue-box tactile"
-          style={{ cursor: 'pointer' }}
+          onClick={handleStageTap}
+          className="th-dialogue-box tall tactile"
+          style={{
+            cursor: 'pointer',
+            minHeight: hasSpeaker ? 286 : 340,
+          }}
         >
           {currentBeat?.speaker && (
             <div className="th-nameplate">{currentBeat.speaker}</div>
@@ -211,18 +235,35 @@ export const TheaterScreen: React.FC = () => {
               fontSize: 16.5,
               lineHeight: 1.9,
               color: 'var(--ink)',
-              minHeight: 96,
-              maxHeight: 220,
-              overflowY: 'auto',
+              flex: 1,
+              overflow: 'hidden',
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
             }}
           >
             {stream.active ? (
-              <>
-                {stream.visibleText || '正在演出下一幕…'}
-                <span className="stream-cursor" />
-              </>
+              typedStreamText ? (
+                <>
+                  <span>{typedStreamText.slice(-170)}</span>
+                  <span className="stream-cursor" />
+                </>
+              ) : (
+                <div className="thinking-dots" style={{ paddingTop: 6 }}>
+                  <i />
+                  <i />
+                  <i />
+                  <span>正在演出下一幕…</span>
+                </div>
+              )
             ) : currentBeat ? (
-              currentBeat.text
+              <>
+                <span>{displayedText}</span>
+                {isTyping ? (
+                  <span className="stream-cursor" />
+                ) : (
+                  <span className="th-vn-caret">▾</span>
+                )}
+              </>
             ) : (
               '当前章节还没有正文，轻点右下角「续写下一幕」开始。'
             )}
@@ -230,20 +271,25 @@ export const TheaterScreen: React.FC = () => {
 
           <div
             style={{
-              marginTop: 14,
-              paddingTop: 10,
+              marginTop: 16,
+              paddingTop: 12,
               borderTop: '0.5px solid var(--divider)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
               fontSize: 11.5,
               color: 'var(--ink-muted)',
+              flexShrink: 0,
             }}
           >
             <button
               onClick={handlePrev}
               className="tactile"
-              style={{ color: 'var(--ink-muted)', padding: '2px 4px', opacity: safeIdx > 0 ? 1 : 0.4 }}
+              style={{
+                color: 'var(--ink-muted)',
+                padding: '2px 4px',
+                opacity: safeIdx > 0 ? 1 : 0.4,
+              }}
             >
               ← 上一句
             </button>
@@ -252,7 +298,7 @@ export const TheaterScreen: React.FC = () => {
               {beats.length > 0 ? `${safeIdx + 1}/${beats.length}` : '0/0'}
             </span>
 
-            {beats.length === 0 || safeIdx === beats.length - 1 ? (
+            {beats.length === 0 || (safeIdx === beats.length - 1 && !isTyping) ? (
               <button
                 onClick={async (e) => {
                   e.stopPropagation();
@@ -266,7 +312,9 @@ export const TheaterScreen: React.FC = () => {
                 {stream.active ? '演出中…' : '续写下一幕 →'}
               </button>
             ) : (
-              <span style={{ color: 'var(--accent)', fontWeight: 500 }}>轻点继续 ▾</span>
+              <span style={{ color: 'var(--accent)', fontWeight: 500 }}>
+                {isTyping ? '轻点显示全文' : '轻点继续 ▾'}
+              </span>
             )}
           </div>
         </div>

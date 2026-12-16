@@ -5,18 +5,28 @@ import {
   getActiveVariant,
   getNodeBranchMeta,
   getSiblingBranches,
+  groupPathByTurn,
 } from '@/core/narrative/storyTree';
-import { AvatarCircle, IllustrationCard } from '@/components/Avatar';
+import { useStreamingTypewriter } from '@/hooks/useTypewriter';
+import { IllustrationCard } from '@/components/Avatar';
 import { BottomSheet } from '@/components/BottomSheet';
-import { IconSettings } from '@/components/Icons';
+import {
+  IconAdvance,
+  IconClose,
+  IconCycle,
+  IconRewind,
+  IconRewrite,
+  IconSettings,
+  IconSparkles,
+} from '@/components/Icons';
 
 export const ReaderScreen: React.FC = () => {
   const settings = useEchoStore((s) => s.settings);
   const books = useEchoStore((s) => s.books);
-  const assets = useEchoStore((s) => s.assets);
   const activeBookId = useEchoStore((s) => s.activeBookId);
   const activeNodes = useEchoStore((s) => s.activeNodes);
   const stream = useEchoStore((s) => s.stream);
+  const choicesLoading = useEchoStore((s) => s.choicesLoading);
   const illustratingNodeId = useEchoStore((s) => s.illustratingNodeId);
   const illustratingStage = useEchoStore((s) => s.illustratingStage);
   const illustrationError = useEchoStore((s) => s.illustrationError);
@@ -29,7 +39,11 @@ export const ReaderScreen: React.FC = () => {
   const renameChapter = useEchoStore((s) => s.renameChapter);
   const runContinue = useEchoStore((s) => s.runContinue);
   const runRewriteNode = useEchoStore((s) => s.runRewriteNode);
+  const runRewriteTurn = useEchoStore((s) => s.runRewriteTurn);
   const runForkBranchNode = useEchoStore((s) => s.runForkBranchNode);
+  const rewindToNode = useEchoStore((s) => s.rewindToNode);
+  const generateChoices = useEchoStore((s) => s.generateChoices);
+  const clearChoices = useEchoStore((s) => s.clearChoices);
   const retryLastStream = useEchoStore((s) => s.retryLastStream);
   const clearStreamError = useEchoStore((s) => s.clearStreamError);
   const abortStream = useEchoStore((s) => s.abortStream);
@@ -67,12 +81,17 @@ export const ReaderScreen: React.FC = () => {
     [activeNodes, activeChapter?.rootNodeId]
   );
 
-  // Smooth auto-scroll bottom when streaming prose grows
+  const turnGroups = useMemo(() => groupPathByTurn(activePath), [activePath]);
+
+  // Smooth character-by-character typewriter for live streaming text
+  const typedStreamText = useStreamingTypewriter(stream.visibleText, stream.active);
+
+  // Keep canvas scrolled gently toward the bottom as typed text grows
   useEffect(() => {
     if (stream.active && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [stream.active, stream.visibleText]);
+  }, [stream.active, typedStreamText]);
 
   if (!book || !activeChapter) {
     return (
@@ -105,12 +124,6 @@ export const ReaderScreen: React.FC = () => {
     settings.styles[0]?.name ??
     '克制白描';
 
-  const mountedChars = assets.filter(
-    (a) =>
-      a.type === 'character' &&
-      (book.presentCharIds.includes(a.id) || book.mountedAssetIds.includes(a.id))
-  );
-
   const selectedNode = selectedNodeId
     ? activePath.find((n) => n.id === selectedNodeId) ?? null
     : null;
@@ -118,6 +131,8 @@ export const ReaderScreen: React.FC = () => {
   const branchSheetNode = branchSheetNodeId
     ? activeNodes.find((n) => n.id === branchSheetNodeId) ?? null
     : null;
+
+  const choices = book.currentChoices ?? [];
 
   const handleContinueSubmit = async () => {
     if (stream.active) {
@@ -144,40 +159,40 @@ export const ReaderScreen: React.FC = () => {
         transition: 'background 0.3s ease, color 0.3s ease',
       }}
     >
-      {/* Clean Top Bar (No Model Pill, Clickable Chapter Switcher) */}
+      {/* Clean Top Bar: Back + Title/Chapter + Theater + Tavern + Settings */}
       <header
         style={{
-          padding: 'calc(var(--safe-top) + 2px) 14px 10px',
+          padding: 'calc(var(--safe-top) + 2px) 12px 10px',
           borderBottom: '0.5px solid var(--rd-div)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 8,
+          gap: 6,
           background: 'var(--rd-bar)',
           backdropFilter: 'blur(16px)',
           WebkitBackdropFilter: 'blur(16px)',
           zIndex: 20,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
           <button
             onClick={() => {
               setSelectedNodeId(null);
               setScreen('home');
             }}
             className="back-pill tactile"
-            style={{ height: 30, padding: '0 10px', flexShrink: 0 }}
+            style={{ height: 29, padding: '0 9px', fontSize: 11.5, flexShrink: 0 }}
           >
             ← 返回
           </button>
           <button
             onClick={() => setChapterSheetOpen(true)}
-            style={{ minWidth: 0, textAlign: 'left' }}
+            style={{ minWidth: 0, flex: 1, textAlign: 'left' }}
             title="点击切换或新建章节"
           >
             <div
               style={{
-                fontSize: 13.5,
+                fontSize: 13,
                 fontWeight: 600,
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',
@@ -200,13 +215,26 @@ export const ReaderScreen: React.FC = () => {
           </button>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexShrink: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
           <button
-            onClick={() => enterTheater(0)}
+            onClick={() => {
+              setSelectedNodeId(null);
+              enterTheater(0);
+            }}
             className="btn-primary tactile"
-            style={{ height: 30, padding: '0 12px', fontSize: 11.5 }}
+            style={{ height: 29, padding: '0 10px', fontSize: 11.5 }}
           >
             剧场
+          </button>
+          <button
+            onClick={() => {
+              setSelectedNodeId(null);
+              openTavern();
+            }}
+            className="btn-glass tactile"
+            style={{ height: 29, padding: '0 10px', fontSize: 11.5 }}
+          >
+            酒馆
           </button>
           <button
             onClick={() => {
@@ -214,11 +242,11 @@ export const ReaderScreen: React.FC = () => {
               setScreen('book-settings');
             }}
             className="top-icon-btn tactile"
-            style={{ width: 30, height: 30 }}
+            style={{ width: 29, height: 29 }}
             title="本书设置"
             aria-label="本书设置"
           >
-            <IconSettings size={15} />
+            <IconSettings size={14} />
           </button>
         </div>
       </header>
@@ -233,12 +261,12 @@ export const ReaderScreen: React.FC = () => {
         style={{
           flex: 1,
           overflowY: 'auto',
-          padding: '22px 22px calc(122px + var(--safe-bottom))',
+          padding: '20px 22px calc(52px + var(--safe-bottom))',
         }}
       >
         <div
           style={{
-            marginBottom: 20,
+            marginBottom: 18,
             paddingBottom: 14,
             borderBottom: '0.5px solid var(--rd-div)',
           }}
@@ -254,18 +282,15 @@ export const ReaderScreen: React.FC = () => {
           </h2>
         </div>
 
-        {/* Active StoryTree Paragraphs */}
+        {/* Active StoryTree Turns with Subtle Distinction & Per-Turn Icon Bar */}
         <div
           className="serif"
           style={{
             fontSize: 'var(--prose-size)',
             lineHeight: 1.95,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 14,
           }}
         >
-          {activePath.length === 0 && !stream.active && (
+          {turnGroups.length === 0 && !stream.active && (
             <div
               style={{
                 padding: '18px 4px',
@@ -279,123 +304,206 @@ export const ReaderScreen: React.FC = () => {
             </div>
           )}
 
-          {activePath.map((node) => {
-            const active = getActiveVariant(node);
-            const branchMeta = getNodeBranchMeta(activeNodes, node);
-            const isSelected = selectedNodeId === node.id;
-            const isRewritingThis =
-              stream.active && stream.mode === 'rewrite' && stream.targetNodeId === node.id;
-            const isIllustratingThis = illustratingNodeId === node.id;
-            const hasIllError = illustrationError?.nodeId === node.id;
+          {turnGroups.map((group, turnIdx) => {
+            const isLastTurn = turnIdx === turnGroups.length - 1;
+            const isUserDialogueTurn = turnIdx > 0 && group.source === 'user';
 
             return (
-              <div
-                key={node.id}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSelectedNodeId((prev) => (prev === node.id ? null : node.id));
-                }}
-                className={`prose-para ${isSelected ? 'selected' : ''}`}
-              >
-                {branchMeta.hasAnyBranch && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setBranchSheetNodeId(node.id);
-                    }}
-                    className="branch-pill tactile"
-                    title="切换重写版本或平行时间线分支"
-                  >
-                    {branchMeta.variantCount > 1
-                      ? `${branchMeta.activeVariantIdx + 1}/${branchMeta.variantCount}`
-                      : `分支 ${branchMeta.activeSiblingIdx + 1}/${branchMeta.siblingCount}`}
-                  </button>
-                )}
+              <div key={group.key} className="turn-block">
+                <div className="turn-paragraphs">
+                  {group.nodes.map((node) => {
+                    const active = getActiveVariant(node);
+                    const branchMeta = getNodeBranchMeta(activeNodes, node);
+                    const isSelected = selectedNodeId === node.id;
+                    const isRewritingThis =
+                      stream.active && stream.mode === 'rewrite' && stream.targetNodeId === node.id;
+                    const isIllustratingThis = illustratingNodeId === node.id;
+                    const hasIllError = illustrationError?.nodeId === node.id;
 
-                <span>{active.text}</span>
-
-                {isRewritingThis && (
-                  <div
-                    style={{
-                      marginTop: 8,
-                      padding: '8px 10px',
-                      borderRadius: 12,
-                      background: 'var(--accent-soft)',
-                      fontSize: '0.96em',
-                    }}
-                  >
-                    {stream.visibleText || (stream.inThinking ? '正在构思换写…' : '')}
-                    <span className="stream-cursor" />
-                  </div>
-                )}
-
-                {isIllustratingThis && (
-                  <div
-                    className="shimmer-box"
-                    style={{
-                      marginTop: 10,
-                      height: 116,
-                      borderRadius: 16,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontFamily: 'var(--font-sans)',
-                      fontSize: 12,
-                      color: 'var(--ink-muted)',
-                    }}
-                  >
-                    {illustratingStage || '正在绘制氛围插画…'}
-                  </div>
-                )}
-
-                {hasIllError && illustrationError && (
-                  <div className="inline-err" onClick={(e) => e.stopPropagation()}>
-                    <div>插画生成未完成：{illustrationError.message}</div>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <button
-                        onClick={() => generateNodeIllustration(node.id)}
-                        className="btn-glass tactile"
-                        style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
+                    return (
+                      <div
+                        key={node.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedNodeId((prev) => (prev === node.id ? null : node.id));
+                        }}
+                        className={`prose-para ${isSelected ? 'selected' : ''}`}
                       >
-                        重试生图
-                      </button>
-                      <button
-                        onClick={() => setScreen('settings', { settingsSub: 'api' })}
-                        className="btn-primary tactile"
-                        style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
-                      >
-                        检查生图 API
-                      </button>
-                    </div>
-                  </div>
-                )}
+                        {branchMeta.hasAnyBranch && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setBranchSheetNodeId(node.id);
+                            }}
+                            className="branch-pill tactile"
+                            title="切换重写版本或平行时间线分支"
+                          >
+                            {branchMeta.variantCount > 1
+                              ? `${branchMeta.activeVariantIdx + 1}/${branchMeta.variantCount}`
+                              : `分支 ${branchMeta.activeSiblingIdx + 1}/${branchMeta.siblingCount}`}
+                          </button>
+                        )}
 
-                {active.illustrationBlobId && !isIllustratingThis && (
-                  <IllustrationCard
-                    blobId={active.illustrationBlobId}
-                    title={book.title}
-                    modelName={active.illustrationModel}
-                    onPreview={(url) => setLightboxUrl(url)}
-                  />
+                        {isUserDialogueTurn ? (
+                          <div className="turn-user-quote">
+                            {active.speaker ? `${active.speaker}：` : ''}
+                            {active.text}
+                          </div>
+                        ) : (
+                          <span>{active.text}</span>
+                        )}
+
+                        {isRewritingThis && (
+                          <div
+                            style={{
+                              marginTop: 10,
+                              paddingTop: 8,
+                              borderTop: '0.5px dashed var(--rd-div)',
+                              fontSize: '0.98em',
+                              whiteSpace: 'pre-wrap',
+                            }}
+                          >
+                            {typedStreamText ? (
+                              <>
+                                <span>{typedStreamText}</span>
+                                <span className="stream-cursor" />
+                              </>
+                            ) : (
+                              <span className="thinking-dots">
+                                <i />
+                                <i />
+                                <i />
+                                <span>{stream.inThinking ? '正在构思重写…' : '正在重写…'}</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {isIllustratingThis && (
+                          <div
+                            className="shimmer-box"
+                            style={{
+                              marginTop: 10,
+                              height: 116,
+                              borderRadius: 16,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              fontFamily: 'var(--font-sans)',
+                              fontSize: 12,
+                              color: 'var(--ink-muted)',
+                            }}
+                          >
+                            {illustratingStage || '正在绘制氛围插画…'}
+                          </div>
+                        )}
+
+                        {hasIllError && illustrationError && (
+                          <div className="inline-err" onClick={(e) => e.stopPropagation()}>
+                            <div>插画生成未完成：{illustrationError.message}</div>
+                            <div style={{ display: 'flex', gap: 8 }}>
+                              <button
+                                onClick={() => generateNodeIllustration(node.id)}
+                                className="btn-glass tactile"
+                                style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
+                              >
+                                重试生图
+                              </button>
+                              <button
+                                onClick={() => setScreen('settings', { settingsSub: 'api' })}
+                                className="btn-primary tactile"
+                                style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
+                              >
+                                检查生图 API
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {active.illustrationBlobId && !isIllustratingThis && (
+                          <IllustrationCard
+                            blobId={active.illustrationBlobId}
+                            title={book.title}
+                            modelName={active.illustrationModel}
+                            onPreview={(url) => setLightboxUrl(url)}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Per-Turn Action Icon Bar: 重写 / 推进 / 回到这里 (hidden on the last turn) */}
+                {!stream.active && (
+                  <div className="turn-actions" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      className="turn-action-btn tactile"
+                      title="重新生成这一段"
+                      onClick={() => {
+                        setSelectedNodeId(null);
+                        runRewriteTurn(group.firstNode.id, group.lastNode.id);
+                      }}
+                    >
+                      <IconRewrite size={12.5} />
+                      <span>重写</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="turn-action-btn tactile"
+                      title={isLastTurn ? '继续推进剧情' : '从这一段之后继续推进'}
+                      onClick={() => {
+                        setSelectedNodeId(null);
+                        if (isLastTurn) {
+                          runContinue();
+                        } else {
+                          runContinue(undefined, { afterNodeId: group.lastNode.id });
+                        }
+                      }}
+                    >
+                      <IconAdvance size={12.5} />
+                      <span>推进</span>
+                    </button>
+                    {!isLastTurn && (
+                      <button
+                        type="button"
+                        className="turn-action-btn tactile"
+                        title="回退剧情至这一段末尾"
+                        onClick={() => {
+                          setSelectedNodeId(null);
+                          openConfirm({
+                            title: '回到这里',
+                            message: '确定回到这一段？之后的剧情节点将被移除并从此处重新展开。',
+                            okLabel: '确定回到这里',
+                            danger: true,
+                            onConfirm: () => rewindToNode(group.lastNode.id),
+                          });
+                        }}
+                      >
+                        <IconRewind size={12.5} />
+                        <span>回到这里</span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             );
           })}
 
-          {/* Live Streaming Output Preview (Continue / Branch / Compile) */}
+          {/* Live Streaming Output Preview (Zero Green Box, Smooth Typewriter) */}
           {stream.active && stream.mode !== 'rewrite' && (
-            <div className="prose-para" style={{ background: 'var(--accent-soft)' }}>
+            <div className="turn-block">
               {stream.thinkingText && settings.engine.foldCoT && (
-                <div style={{ marginBottom: 8, fontFamily: 'var(--font-sans)' }}>
+                <div style={{ marginBottom: 10, fontFamily: 'var(--font-sans)' }}>
                   <button
                     onClick={() => setShowThinking((v) => !v)}
                     style={{
                       fontSize: 11,
                       color: 'var(--accent)',
                       fontWeight: 500,
-                      padding: '2px 8px',
+                      padding: '2px 9px',
                       borderRadius: 999,
-                      background: 'var(--card-bg)',
+                      border: '0.5px solid var(--rd-div)',
                     }}
                   >
                     {stream.inThinking ? '深度思考中…' : '已折叠思考过程'}{' '}
@@ -408,6 +516,7 @@ export const ReaderScreen: React.FC = () => {
                         padding: '8px 10px',
                         borderRadius: 10,
                         background: 'var(--card-bg)',
+                        border: '0.5px solid var(--rd-div)',
                         fontSize: 11.5,
                         lineHeight: 1.55,
                         color: 'var(--ink-muted)',
@@ -420,15 +529,24 @@ export const ReaderScreen: React.FC = () => {
                 </div>
               )}
 
-              <span style={{ whiteSpace: 'pre-wrap' }}>
-                {stream.visibleText || (stream.inThinking ? '' : '正在续写…')}
-              </span>
-              <span className="stream-cursor" />
+              {typedStreamText ? (
+                <div style={{ whiteSpace: 'pre-wrap' }}>
+                  <span>{typedStreamText}</span>
+                  <span className="stream-cursor" />
+                </div>
+              ) : (
+                <div className="thinking-dots">
+                  <i />
+                  <i />
+                  <i />
+                  <span>{stream.inThinking ? '构思情节中…' : '正在落笔…'}</span>
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* Non-blocking Inline Error Retry Strip (Never modal alert) */}
+        {/* Non-blocking Inline Error Retry Strip */}
         {stream.error && (
           <div className="inline-err">
             <div style={{ lineHeight: 1.55 }}>{stream.error}</div>
@@ -462,17 +580,115 @@ export const ReaderScreen: React.FC = () => {
           </div>
         )}
 
-        {/* Restrained Single-Line Director Instruction + Continue Bar */}
+        {/* 3 Plot Choices Panel (when present) OR On-Demand Generate Choices Button */}
+        {!stream.active && choices.length > 0 && (
+          <div className="choices-panel">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '0 4px',
+              }}
+            >
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 500,
+                  color: 'var(--rd-muted)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                }}
+              >
+                <IconSparkles size={12} style={{ color: 'var(--accent)' }} />
+                接下来的走向
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <button
+                  type="button"
+                  disabled={choicesLoading}
+                  onClick={() => generateChoices(false)}
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--accent)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    opacity: choicesLoading ? 0.5 : 1,
+                  }}
+                >
+                  <IconCycle size={11} />
+                  {choicesLoading ? '生成中…' : '换一批'}
+                </button>
+                <button
+                  type="button"
+                  onClick={clearChoices}
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--rd-muted)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 2,
+                  }}
+                >
+                  <IconClose size={11} />
+                  收起
+                </button>
+              </div>
+            </div>
+            {choices.slice(0, 3).map((opt, idx) => (
+              <button
+                key={`${idx}-${opt}`}
+                type="button"
+                onClick={() => {
+                  setSelectedNodeId(null);
+                  runContinue(opt);
+                }}
+                className="choice-option-btn tactile"
+              >
+                <span className="choice-idx">0{idx + 1}</span>
+                <span style={{ flex: 1 }}>{opt}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Director Instruction Input Bar + On-Demand Choices Trigger */}
         <div
           style={{
-            marginTop: 24,
-            paddingTop: 16,
+            marginTop: choices.length > 0 ? 14 : 22,
+            paddingTop: 14,
             borderTop: '0.5px solid var(--rd-div)',
             display: 'flex',
             flexDirection: 'column',
-            gap: 8,
+            gap: 9,
           }}
         >
+          {!stream.active && choices.length === 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <button
+                type="button"
+                disabled={choicesLoading}
+                onClick={() => generateChoices(false)}
+                className="btn-glass tactile"
+                style={{
+                  height: 31,
+                  padding: '0 12px',
+                  fontSize: 11.5,
+                  color: 'var(--accent)',
+                  opacity: choicesLoading ? 0.6 : 1,
+                }}
+              >
+                <IconSparkles size={13} />
+                <span>{choicesLoading ? '正在生成剧情选项…' : '生成 3 个剧情选项'}</span>
+              </button>
+              <span style={{ fontSize: 10.5, color: 'var(--rd-muted)' }}>
+                {settings.engine.autoChoices ? '自动选项已开' : '自动选项已关'}
+              </span>
+            </div>
+          )}
+
           <div className="director-bar">
             <input
               value={directorInput}
@@ -495,14 +711,18 @@ export const ReaderScreen: React.FC = () => {
             </button>
           </div>
           <div style={{ fontSize: 11, color: 'var(--rd-muted)', paddingLeft: 6 }}>
-            轻点任意段落可换写、开平行分支、生图插画或问角色
+            轻点任意段落可换写、开平行分支、生图插画或编辑
           </div>
         </div>
       </div>
 
       {/* Selected Paragraph Floating Capsule */}
       {selectedNode && !stream.active && (
-        <div className="para-capsule" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="para-capsule"
+          style={{ bottom: 'calc(24px + var(--safe-bottom))' }}
+          onClick={(e) => e.stopPropagation()}
+        >
           <button
             onClick={() => {
               const id = selectedNode.id;
@@ -540,69 +760,8 @@ export const ReaderScreen: React.FC = () => {
           >
             编辑
           </button>
-          <button
-            onClick={() => {
-              const active = getActiveVariant(selectedNode);
-              setSelectedNodeId(null);
-              openTavern(mountedChars[0]?.id ?? null, active.text);
-            }}
-          >
-            问角色
-          </button>
         </div>
       )}
-
-      {/* Bottom Floating Tavern Bar */}
-      <div
-        style={{
-          position: 'absolute',
-          left: 16,
-          right: 16,
-          bottom: 'calc(18px + var(--safe-bottom))',
-          zIndex: 25,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 10,
-          padding: '8px 12px',
-          borderRadius: 999,
-          background: 'var(--card-strong)',
-          backdropFilter: 'blur(18px)',
-          WebkitBackdropFilter: 'blur(18px)',
-          border: '0.5px solid var(--border-subtle)',
-          boxShadow: 'var(--shadow-soft)',
-        }}
-      >
-        <div
-          className="no-scroll"
-          style={{ display: 'flex', alignItems: 'center', gap: 10, overflowX: 'auto', minWidth: 0 }}
-        >
-          {mountedChars.length > 0 ? (
-            mountedChars.map((c) => (
-              <button
-                key={c.id}
-                onClick={() => openTavern(c.id, null)}
-                className="tactile"
-                style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}
-              >
-                <AvatarCircle asset={c} size={28} />
-                <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--ink)' }}>{c.name}</span>
-              </button>
-            ))
-          ) : (
-            <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-              暂未挂载角色 · 可随时进酒馆
-            </span>
-          )}
-        </div>
-        <button
-          onClick={() => openTavern(mountedChars[0]?.id ?? null, null)}
-          className="btn-primary tactile"
-          style={{ height: 30, padding: '0 13px', fontSize: 11.5, flexShrink: 0 }}
-        >
-          酒馆对戏
-        </button>
-      </div>
 
       {/* Chapter Directory & Create/Rename Sheet */}
       <BottomSheet

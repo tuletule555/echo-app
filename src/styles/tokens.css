@@ -766,3 +766,245 @@ textarea.field { resize: none; line-height: 1.6; }
   padding: calc(var(--safe-top) + 8px) 18px 16px;
   background: var(--hero-grad);
 }
+
+/* ==========================================================================
+   9. CUSTOM FROSTED LIQUID-GLASS DROPDOWN & SEARCHABLE MODEL PICKER
+   ========================================================================== */
+.glass-dropdown-wrap {
+  position: relative;
+  width: 100%;
+}
+.glass-dropdown-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+.glass-dropdown-trigger.open {
+  border-color: var(--accent);
+}
+.glass-dropdown-menu {
+  position: relative;
+  margin-top: 6px;
+  width: 100%;
+  z-index: 20;
+  border-radius: 16px;
+  background: var(--sheet-bg);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 0.75px solid var(--card-border);
+  box-shadow: inset 0 0.5px 0 var(--inner-hi), 0 12px 28px -10px rgba(0, 0, 0, 0.18);
+  overflow: hidden;
+  animation: dropdownReveal 0.18s var(--ease);
+}
+@keyframes dropdownReveal {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.glass-dropdown-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 0.5px solid var(--divider);
+  background: var(--field-bg);
+}
+.glass-dropdown-list {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.glass-dropdown-item {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  transition: background 0.15s ease;
+}
+.glass-dropdown-item:hover {
+  background: var(--accent-soft);
+}
+.glass-dropdown-item.active {
+  background: var(--accent-soft);
+}
+
+/* ==========================================================================
+   10. DISTINCT TURN SEGMENTS, PER-TURN ICON BAR & 3 PLOT CHOICES
+   ========================================================================== */
+.turn-block {
+  position: relative;
+  padding: 14px 0 8px;
+  animation: proseReveal 0.28s var(--ease);
+}
+.turn-block:first-child {
+  padding-top: 2px;
+}
+.turn-block + .turn-block {
+  margin-top: 8px;
+  padding-top: 18px;
+  border-top: 0.5px solid var(--rd-div, var(--divider));
+}
+.turn-paragraphs {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.turn-user-quote {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--rd-muted, var(--ink-muted));
+  padding: 8px 12px;
+  border-left: 2px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+  background: var(--card-bg);
+}
+.turn-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 10px;
+  font-family: var(--font-sans);
+}
+.turn-action-btn {
+  height: 27px;
+  padding: 0 9px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--rd-muted, var(--ink-muted));
+  background: transparent;
+  border: 0.5px solid var(--rd-div, var(--border-subtle));
+  transition: all 0.18s var(--ease);
+}
+.turn-action-btn:hover,
+.turn-action-btn:active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.turn-action-btn:disabled {
+  opacity: 0.38;
+}
+
+@keyframes proseReveal {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.thinking-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  color: var(--rd-muted, var(--ink-muted));
+  padding: 4px 0;
+}
+.thinking-dots i {
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: inline-block;
+  animation: dotPulse 1.2s ease-in-out infinite;
+}
+.thinking-dots i:nth-child(2) { animation-delay: 0.18s; }
+.thinking-dots i:nth-child(3) { animation-delay: 0.36s; }
+@keyframes dotPulse {
+  0%, 80%, 100% { opacity: 0.25; transform: scale(0.85); }
+  40% { opacity: 1; transform: scale(1.1); }
+}
+
+/* 3 Plot Choices Panel */
+.choices-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 16px;
+  font-family: var(--font-sans);
+  animation: proseReveal 0.26s var(--ease);
+}
+.choice-option-btn {
+  width: 100%;
+  padding: 10px 13px;
+  border-radius: 15px;
+  text-align: left;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  background: var(--card-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 0.75px solid var(--rd-div, var(--border-subtle));
+  box-shadow: inset 0 0.5px 0 var(--inner-hi);
+  color: var(--rd-ink, var(--ink));
+  font-size: 12.5px;
+  line-height: 1.5;
+  transition: all 0.18s var(--ease);
+}
+.choice-option-btn:hover,
+.choice-option-btn:active {
+  border-color: var(--accent);
+  background: var(--card-strong);
+}
+.choice-idx {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 999px;
+  padding: 1px 6px;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   11. UNIFIED FULL-SCREEN TAVERN VIEWPORT & ENHANCED VN THEATER BOX
+   ========================================================================== */
+.tavern-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 58;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--app-bg);
+  color: var(--ink);
+  animation: tavernSlideIn 0.26s var(--ease);
+}
+@keyframes tavernSlideIn {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.th-dialogue-box.tall {
+  padding: 26px 22px 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.th-vn-caret {
+  display: inline-block;
+  margin-left: 5px;
+  color: var(--accent);
+  font-size: 12px;
+  animation: vnCaretBounce 0.9s ease-in-out infinite;
+}
+@keyframes vnCaretBounce {
+  0%, 100% { transform: translateY(0); opacity: 0.9; }
+  50% { transform: translateY(3px); opacity: 0.35; }
+}
+

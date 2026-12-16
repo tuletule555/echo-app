@@ -21,6 +21,7 @@ export const App: React.FC = () => {
   const books = useEchoStore((s) => s.books);
   const activeBookId = useEchoStore((s) => s.activeBookId);
   const theaterOpen = useEchoStore((s) => s.theaterOpen);
+  const tavernOpen = useEchoStore((s) => s.tavernOpen);
   const inSubTier = useEchoStore((s) => s.inSubTier);
   const toast = useEchoStore((s) => s.toast);
   const bootstrap = useEchoStore((s) => s.bootstrap);
@@ -44,7 +45,7 @@ export const App: React.FC = () => {
 
   // Compute simulated status bar ink contrast for desktop studio preview frame
   let statusBarLightInk = isDark;
-  if (theaterOpen) {
+  if (theaterOpen || tavernOpen) {
     statusBarLightInk = isDark;
   } else if (screen === 'reader') {
     const activeBook = books.find((b) => b.id === activeBookId);

@@ -1,40 +1,55 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useEchoStore } from '@/store/useEchoStore';
-import { repo } from '@/db/repositories';
-import { getActivePath, makeId } from '@/core/narrative/storyTree';
-import { composeNarrativePrompt } from '@/core/narrative/contextComposer';
-import { streamTextCompletion } from '@/core/api/textGateway';
-import { applyRegexRules, extractThinkingFromStream } from '@/core/compat/regexEngine';
-import { BottomSheet } from '@/components/BottomSheet';
-import { AvatarCircle } from '@/components/Avatar';
-import type { Asset, TavernMessage, TavernSession } from '@/types/models';
+import {
+  getActivePath,
+  getActiveVariant,
+  getNodeBranchMeta,
+  groupPathByTurn,
+} from '@/core/narrative/storyTree';
+import { useStreamingTypewriter } from '@/hooks/useTypewriter';
+import { AvatarCircle, IllustrationCard } from '@/components/Avatar';
+import {
+  IconAdvance,
+  IconClose,
+  IconCycle,
+  IconRewind,
+  IconRewrite,
+  IconSparkles,
+} from '@/components/Icons';
+import type { Asset } from '@/types/models';
 
+/**
+ * Unified Full-Screen Tavern Viewport.
+ * Renders the EXACT SAME chapter StoryTree as Novel & Theater modes in a chat-bubble presentation.
+ * No separate chat database, no "一键成章", no Edit/Delete clutter — shares the exact same
+ * Rewrite / Advance / Rewind-to-here (hidden on last turn) icon actions as Novel mode.
+ */
 export const TavernSheet: React.FC = () => {
   const open = useEchoStore((s) => s.tavernOpen);
-  const tavernCharId = useEchoStore((s) => s.tavernCharId);
-  const tavernQuote = useEchoStore((s) => s.tavernQuote);
   const settings = useEchoStore((s) => s.settings);
   const books = useEchoStore((s) => s.books);
   const assets = useEchoStore((s) => s.assets);
   const activeBookId = useEchoStore((s) => s.activeBookId);
   const activeNodes = useEchoStore((s) => s.activeNodes);
-  const activeMemories = useEchoStore((s) => s.activeMemories);
+  const stream = useEchoStore((s) => s.stream);
+  const choicesLoading = useEchoStore((s) => s.choicesLoading);
 
   const closeTavern = useEchoStore((s) => s.closeTavern);
-  const compileTavernToStory = useEchoStore((s) => s.compileTavernToStory);
+  const enterTheater = useEchoStore((s) => s.enterTheater);
+  const runContinue = useEchoStore((s) => s.runContinue);
+  const runRewriteTurn = useEchoStore((s) => s.runRewriteTurn);
+  const rewindToNode = useEchoStore((s) => s.rewindToNode);
+  const cycleNodeVariant = useEchoStore((s) => s.cycleNodeVariant);
+  const generateChoices = useEchoStore((s) => s.generateChoices);
+  const clearChoices = useEchoStore((s) => s.clearChoices);
+  const retryLastStream = useEchoStore((s) => s.retryLastStream);
+  const clearStreamError = useEchoStore((s) => s.clearStreamError);
+  const abortStream = useEchoStore((s) => s.abortStream);
+  const openConfirm = useEchoStore((s) => s.openConfirm);
   const setScreen = useEchoStore((s) => s.setScreen);
-  const showToast = useEchoStore((s) => s.showToast);
 
-  const [selectedCharId, setSelectedCharId] = useState<string>('');
-  const [session, setSession] = useState<TavernSession | null>(null);
   const [input, setInput] = useState('');
-  const [sending, setSending] = useState(false);
-  const [streamingReply, setStreamingReply] = useState('');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
-  const [editMsgText, setEditMsgText] = useState('');
-
-  const abortRef = useRef<AbortController | null>(null);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const book = books.find((b) => b.id === activeBookId);
@@ -54,484 +69,594 @@ export const TavernSheet: React.FC = () => {
     [assets, book]
   );
 
-  const fallbackNarrator: Asset = useMemo(
-    () => ({
-      id: 'virtual-narrator',
-      type: 'character',
-      name: '幕后对话者',
-      tag: '临时角色',
-      bio: '熟悉当前故事世界观与所有剧情线索的在场人物。',
-      createdAt: 0,
-      updatedAt: 0,
-    }),
-    []
+  const activePath = useMemo(
+    () => getActivePath(activeNodes, activeChapter?.rootNodeId ?? null),
+    [activeNodes, activeChapter?.rootNodeId]
   );
 
-  const effectiveChar = useMemo(() => {
-    const id = selectedCharId || tavernCharId || mountedChars[0]?.id;
-    return (
-      assets.find((a) => a.id === id) ??
-      mountedChars[0] ??
-      fallbackNarrator
-    );
-  }, [selectedCharId, tavernCharId, mountedChars, assets, fallbackNarrator]);
+  const turnGroups = useMemo(() => groupPathByTurn(activePath), [activePath]);
+
+  const typedStreamText = useStreamingTypewriter(stream.visibleText, open && stream.active);
 
   useEffect(() => {
-    if (open) {
-      setSelectedCharId(tavernCharId || mountedChars[0]?.id || fallbackNarrator.id);
-      setErrorMsg(null);
-    }
-  }, [open, tavernCharId, mountedChars, fallbackNarrator.id]);
-
-  // Load persisted TavernSession anchored to current chapter & active tail node
-  useEffect(() => {
-    if (!open || !book || !activeChapter) return;
-    let cancelled = false;
-    const path = getActivePath(activeNodes, activeChapter.rootNodeId);
-    const tailId = path.length ? path[path.length - 1].id : null;
-    const greeting =
-      effectiveChar.characterData?.first_mes?.trim() ||
-      `灯影微晃，${effectiveChar.name}抬眼看向你：「此刻正值${activeChapter.title}，有什么想问的？」`;
-
-    repo
-      .getOrCreateTavernSession(book.id, effectiveChar.id, activeChapter.id, tailId, greeting)
-      .then((sess) => {
-        if (!cancelled) setSession(sess);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [open, book?.id, activeChapter?.id, effectiveChar.id]);
-
-  useEffect(() => {
-    if (listRef.current) {
+    if (open && listRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
-  }, [session?.messages.length, streamingReply]);
+  }, [open, turnGroups.length, typedStreamText]);
 
-  const runTavernGeneration = async (historyBeforeReply: TavernMessage[], userMsgText: string) => {
-    if (!book || !activeChapter || !session) return;
+  if (!open || !book || !activeChapter) return null;
 
-    const api =
-      (book.apiId ? settings.textApis.find((a) => a.id === book.apiId) : null) ??
-      (settings.defaultTextApiId
-        ? settings.textApis.find((a) => a.id === settings.defaultTextApiId)
-        : null) ??
-      settings.textApis[0] ??
-      null;
+  const choices = book.currentChoices ?? [];
+  const activePersona = settings.personas.find((p) => p.active) ?? settings.personas[0];
 
-    if (!api) {
-      setErrorMsg('尚未配置文本模型 API，请先前往「全局设置 → API 连接池」添加模型。');
-      return;
+  const findSpeakerAsset = (charId: string | null, speakerName: string | null): Asset | null => {
+    if (charId) {
+      const byId = assets.find((a) => a.id === charId);
+      if (byId) return byId;
     }
-
-    const activePath = getActivePath(activeNodes, activeChapter.rootNodeId);
-    const mountedAssets = assets.filter((a) => book.mountedAssetIds.includes(a.id));
-    const style =
-      settings.styles.find((s) => s.id === book.styleId) ?? settings.styles[0];
-
-    const composed = composeNarrativePrompt({
-      book,
-      chapterTitle: activeChapter.title,
-      activePath,
-      mountedAssets: mountedAssets.some((a) => a.id === effectiveChar.id)
-        ? mountedAssets
-        : [...mountedAssets, effectiveChar],
-      memories: activeMemories,
-      style,
-      settings,
-      task: {
-        type: 'tavern_chat',
-        character: effectiveChar,
-        tavernHistory: historyBeforeReply,
-        userMessage: userMsgText,
-        quotedParagraph: tavernQuote ?? undefined,
-      },
-    });
-
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setSending(true);
-    setStreamingReply('');
-    setErrorMsg(null);
-
-    let rawAcc = '';
-    try {
-      await streamTextCompletion({
-        api,
-        messages: composed.messages,
-        params: settings.params,
-        isAdult: settings.isAdult,
-        signal: controller.signal,
-        callbacks: {
-          onDelta: (delta) => {
-            rawAcc += delta;
-            const split = extractThinkingFromStream(rawAcc, settings.engine.foldCoT);
-            const cleaned = applyRegexRules(
-              split.visible,
-              composed.outputRules,
-              'ai_output',
-              composed.macroCtx
-            );
-            setStreamingReply(cleaned);
-          },
-        },
-      });
-
-      const split = extractThinkingFromStream(rawAcc, settings.engine.foldCoT);
-      const finalText = applyRegexRules(
-        split.visible,
-        composed.outputRules,
-        'ai_output',
-        composed.macroCtx
-      ).trim();
-
-      const aiMsg: TavernMessage = {
-        id: makeId('tmsg'),
-        role: 'ai',
-        text: finalText || '（沉默片刻，没有回应。）',
-        rawThinking: split.thinking || undefined,
-        createdAt: Date.now(),
-      };
-      const updatedSession: TavernSession = {
-        ...session,
-        messages: [...historyBeforeReply, { id: makeId('tmsg'), role: 'user', text: userMsgText, createdAt: Date.now() - 1 }, aiMsg],
-        updatedAt: Date.now(),
-      };
-      // If user message was already in historyBeforeReply (regenerate), avoid duplicating it
-      const lastInHist = historyBeforeReply[historyBeforeReply.length - 1];
-      if (lastInHist && lastInHist.role === 'user' && lastInHist.text === userMsgText) {
-        updatedSession.messages = [...historyBeforeReply, aiMsg];
-      }
-
-      await repo.saveTavernSession(updatedSession);
-      setSession(updatedSession);
-      setStreamingReply('');
-    } catch (err) {
-      if (!controller.signal.aborted) {
-        setErrorMsg(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      setSending(false);
-      abortRef.current = null;
+    if (speakerName) {
+      const byName = mountedChars.find((c) => c.name === speakerName);
+      if (byName) return byName;
     }
+    return mountedChars[0] ?? null;
   };
 
   const handleSend = async () => {
+    if (stream.active) {
+      abortStream();
+      return;
+    }
     const trimmed = input.trim();
-    if (!trimmed || !session || sending) return;
     setInput('');
-    const userMsg: TavernMessage = {
-      id: makeId('tmsg'),
-      role: 'user',
-      text: trimmed,
-      createdAt: Date.now(),
-    };
-    const nextHistory = [...session.messages, userMsg];
-    const optimistic: TavernSession = { ...session, messages: nextHistory, updatedAt: Date.now() };
-    await repo.saveTavernSession(optimistic);
-    setSession(optimistic);
-    await runTavernGeneration(nextHistory, trimmed);
+    if (trimmed) {
+      await runContinue(trimmed, { appendUserBubble: true });
+    } else {
+      await runContinue();
+    }
   };
-
-  const handleRegenerate = async (msgId: string) => {
-    if (!session || sending) return;
-    const idx = session.messages.findIndex((m) => m.id === msgId);
-    if (idx <= 0) return;
-    const trimmed = session.messages.slice(0, idx);
-    const lastUser = [...trimmed].reverse().find((m) => m.role === 'user');
-    if (!lastUser) return;
-    const updated: TavernSession = { ...session, messages: trimmed, updatedAt: Date.now() };
-    await repo.saveTavernSession(updated);
-    setSession(updated);
-    await runTavernGeneration(trimmed, lastUser.text);
-  };
-
-  const handleDeleteMsg = async (msgId: string) => {
-    if (!session) return;
-    const updated: TavernSession = {
-      ...session,
-      messages: session.messages.filter((m) => m.id !== msgId),
-      updatedAt: Date.now(),
-    };
-    await repo.saveTavernSession(updated);
-    setSession(updated);
-  };
-
-  const handleSaveEditMsg = async (msgId: string) => {
-    if (!session || !editMsgText.trim()) return;
-    const updated: TavernSession = {
-      ...session,
-      messages: session.messages.map((m) =>
-        m.id === msgId ? { ...m, text: editMsgText.trim() } : m
-      ),
-      updatedAt: Date.now(),
-    };
-    await repo.saveTavernSession(updated);
-    setSession(updated);
-    setEditingMsgId(null);
-  };
-
-  if (!book || !activeChapter) return null;
 
   return (
-    <BottomSheet
-      open={open}
-      title={`酒馆 · ${effectiveChar.name}`}
-      onClose={() => {
-        abortRef.current?.abort();
-        closeTavern();
-      }}
-      rightAction={
+    <section className="tavern-stage">
+      {/* Unified Tavern Top Header */}
+      <header
+        className="sub-header"
+        style={{
+          padding: 'calc(var(--safe-top) + 2px) 12px 10px',
+          gap: 8,
+        }}
+      >
         <button
-          disabled={!session || session.messages.length < 2 || sending}
-          onClick={() => {
-            if (!session) return;
-            compileTavernToStory(effectiveChar.id, session.messages);
-          }}
-          className="btn-primary tactile"
-          style={{
-            height: 28,
-            padding: '0 11px',
-            fontSize: 11,
-            opacity: !session || session.messages.length < 2 || sending ? 0.45 : 1,
-          }}
+          onClick={closeTavern}
+          className="back-pill tactile"
+          style={{ height: 29, padding: '0 10px', fontSize: 11.5, flexShrink: 0 }}
         >
-          一键成章
+          ← 返回小说
         </button>
-      }
-    >
-      {/* Time Anchor + Optional Character Switcher */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-          <AvatarCircle asset={effectiveChar} size={30} />
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-              当前时间锚点：{activeChapter.title}
-            </div>
+
+        <div style={{ flex: 1, minWidth: 0, textAlign: 'center' }}>
+          <div
+            style={{
+              fontSize: 13.5,
+              fontWeight: 600,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            酒馆 · {book.title}
+          </div>
+          <div
+            style={{
+              fontSize: 10.5,
+              color: 'var(--ink-muted)',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {activeChapter.title}
           </div>
         </div>
-        {mountedChars.length > 1 && (
-          <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-            {mountedChars.map((c) => (
+
+        <button
+          onClick={() => {
+            closeTavern();
+            enterTheater(0);
+          }}
+          className="btn-glass tactile"
+          style={{ height: 29, padding: '0 10px', fontSize: 11.5, flexShrink: 0 }}
+        >
+          剧场
+        </button>
+      </header>
+
+      {/* Quiet Cast Bar (only when mounted characters exist) */}
+      {mountedChars.length > 0 && (
+        <div
+          className="no-scroll"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '8px 16px',
+            borderBottom: '0.5px solid var(--divider)',
+            overflowX: 'auto',
+            flexShrink: 0,
+            background: 'var(--card-bg)',
+          }}
+        >
+          <span style={{ fontSize: 11, color: 'var(--ink-faint)', flexShrink: 0 }}>在场角色</span>
+          {mountedChars.map((c) => (
+            <div
+              key={c.id}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}
+            >
+              <AvatarCircle asset={c} size={22} />
+              <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--ink)' }}>{c.name}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Unified StoryTree Chat Stream */}
+      <div
+        ref={listRef}
+        className="no-scroll"
+        style={{
+          flex: 1,
+          overflowY: 'auto',
+          padding: '16px 15px 18px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 16,
+        }}
+      >
+        {turnGroups.length === 0 && !stream.active && (
+          <div
+            className="glass-card"
+            style={{
+              padding: '22px 16px',
+              textAlign: 'center',
+              fontSize: 12.5,
+              color: 'var(--ink-muted)',
+              lineHeight: 1.7,
+            }}
+          >
+            当前章节暂无正文。在下方输入对白、动作或直接点「发送」，剧情将与小说、剧场同步展开。
+          </div>
+        )}
+
+        {turnGroups.map((group, turnIdx) => {
+          const isLastTurn = turnIdx === turnGroups.length - 1;
+          const isUserTurn = turnIdx > 0 && group.source === 'user';
+          const isRewritingThisTurn =
+            stream.active &&
+            stream.mode === 'rewrite' &&
+            group.nodes.some((n) => n.id === stream.targetNodeId);
+
+          // Determine speaker metadata for AI / story turn bubble
+          const speakerNode = group.nodes.find((n) => {
+            const v = getActiveVariant(n);
+            return Boolean(v.speaker || v.charId);
+          });
+          const speakerVariant = speakerNode ? getActiveVariant(speakerNode) : null;
+          const speakerAsset = findSpeakerAsset(
+            speakerVariant?.charId ?? null,
+            speakerVariant?.speaker ?? null
+          );
+          const speakerLabel = speakerVariant?.speaker || speakerAsset?.name || '故事旁白';
+
+          return (
+            <div
+              key={group.key}
+              style={{
+                alignSelf: isUserTurn ? 'flex-end' : 'flex-start',
+                width: isUserTurn ? 'auto' : '100%',
+                maxWidth: isUserTurn ? '84%' : '94%',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                animation: 'proseReveal 0.25s var(--ease)',
+              }}
+            >
+              {isUserTurn ? (
+                <>
+                  <div
+                    style={{
+                      fontSize: 10.5,
+                      color: 'var(--ink-faint)',
+                      textAlign: 'right',
+                      paddingRight: 4,
+                    }}
+                  >
+                    {activePersona?.name || '我'}
+                  </div>
+                  <div
+                    style={{
+                      padding: '10px 14px',
+                      borderRadius: '18px 18px 4px 18px',
+                      background: 'var(--primary-bg)',
+                      color: 'var(--primary-ink)',
+                      fontSize: 13.5,
+                      lineHeight: 1.65,
+                      whiteSpace: 'pre-wrap',
+                    }}
+                  >
+                    {group.nodes.map((n) => getActiveVariant(n).text).join('\n')}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, paddingLeft: 2 }}>
+                    <AvatarCircle asset={speakerAsset} size={24} />
+                    <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ink-muted)' }}>
+                      {speakerLabel}
+                    </span>
+                  </div>
+
+                  <div
+                    className="glass-card serif"
+                    style={{
+                      padding: '13px 15px',
+                      borderRadius: '18px 18px 18px 4px',
+                      fontSize: 14.5,
+                      lineHeight: 1.85,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                    }}
+                  >
+                    {group.nodes.map((node) => {
+                      const active = getActiveVariant(node);
+                      const branchMeta = getNodeBranchMeta(activeNodes, node);
+                      return (
+                        <div key={node.id}>
+                          {branchMeta.hasAnyBranch && (
+                            <button
+                              type="button"
+                              onClick={() => cycleNodeVariant(node.id)}
+                              className="branch-pill tactile"
+                              title="轻点切换平行版本"
+                            >
+                              {branchMeta.variantCount > 1
+                                ? `${branchMeta.activeVariantIdx + 1}/${branchMeta.variantCount}`
+                                : `分支 ${branchMeta.activeSiblingIdx + 1}/${branchMeta.siblingCount}`}
+                            </button>
+                          )}
+                          <span style={{ whiteSpace: 'pre-wrap' }}>{active.text}</span>
+                          {active.illustrationBlobId && (
+                            <IllustrationCard
+                              blobId={active.illustrationBlobId}
+                              title={book.title}
+                              modelName={active.illustrationModel}
+                              onPreview={(url) => setLightboxUrl(url)}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {isRewritingThisTurn && (
+                      <div
+                        style={{
+                          paddingTop: 8,
+                          borderTop: '0.5px dashed var(--divider)',
+                          whiteSpace: 'pre-wrap',
+                        }}
+                      >
+                        {typedStreamText ? (
+                          <>
+                            <span>{typedStreamText}</span>
+                            <span className="stream-cursor" />
+                          </>
+                        ) : (
+                          <span className="thinking-dots">
+                            <i />
+                            <i />
+                            <i />
+                            <span>正在重写…</span>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {/* Unified Action Icon Bar (exact same as Novel mode: 重写 / 推进 / 回到这里 — hidden on last turn) */}
+              {!stream.active && (
+                <div
+                  className="turn-actions"
+                  style={{
+                    marginTop: 2,
+                    justifyContent: isUserTurn ? 'flex-end' : 'flex-start',
+                    paddingLeft: isUserTurn ? 0 : 4,
+                    paddingRight: isUserTurn ? 4 : 0,
+                  }}
+                >
+                  {!isUserTurn && (
+                    <button
+                      type="button"
+                      className="turn-action-btn tactile"
+                      title="重写这一段"
+                      onClick={() => runRewriteTurn(group.firstNode.id, group.lastNode.id)}
+                    >
+                      <IconRewrite size={12.5} />
+                      <span>重写</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="turn-action-btn tactile"
+                    title={isLastTurn ? '继续推进剧情' : '从这一段之后继续推进'}
+                    onClick={() => {
+                      if (isLastTurn) {
+                        runContinue();
+                      } else {
+                        runContinue(undefined, { afterNodeId: group.lastNode.id });
+                      }
+                    }}
+                  >
+                    <IconAdvance size={12.5} />
+                    <span>推进</span>
+                  </button>
+                  {!isLastTurn && (
+                    <button
+                      type="button"
+                      className="turn-action-btn tactile"
+                      title="回到这里"
+                      onClick={() =>
+                        openConfirm({
+                          title: '回到这里',
+                          message: '确定回到这一段？之后的剧情节点将被移除，小说与剧场将同步回退。',
+                          okLabel: '确定回到这里',
+                          danger: true,
+                          onConfirm: () => rewindToNode(group.lastNode.id),
+                        })
+                      }
+                    >
+                      <IconRewind size={12.5} />
+                      <span>回到这里</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        {/* Live Streaming AI Bubble (Smooth Typewriter, Zero Green Box) */}
+        {stream.active && stream.mode !== 'rewrite' && (
+          <div
+            style={{
+              alignSelf: 'flex-start',
+              width: '100%',
+              maxWidth: '94%',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, paddingLeft: 2 }}>
+              <AvatarCircle asset={mountedChars[0] ?? null} size={24} />
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ink-muted)' }}>
+                {mountedChars[0]?.name || '故事旁白'}
+              </span>
+            </div>
+            <div
+              className="glass-card serif"
+              style={{
+                padding: '13px 15px',
+                borderRadius: '18px 18px 18px 4px',
+                fontSize: 14.5,
+                lineHeight: 1.85,
+                whiteSpace: 'pre-wrap',
+              }}
+            >
+              {typedStreamText ? (
+                <>
+                  <span>{typedStreamText}</span>
+                  <span className="stream-cursor" />
+                </>
+              ) : (
+                <div className="thinking-dots">
+                  <i />
+                  <i />
+                  <i />
+                  <span>{stream.inThinking ? '构思回应中…' : '正在回应…'}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Inline Error Strip */}
+        {stream.error && (
+          <div className="inline-err" style={{ marginTop: 2 }}>
+            <div>{stream.error}</div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {stream.lastRetryPayload && (
+                <button
+                  onClick={retryLastStream}
+                  className="btn-primary tactile"
+                  style={{ height: 28, padding: '0 11px', fontSize: 11.5 }}
+                >
+                  重试
+                </button>
+              )}
               <button
-                key={c.id}
-                onClick={() => setSelectedCharId(c.id)}
-                className={c.id === effectiveChar.id ? 'btn-primary' : 'btn-glass'}
-                style={{ height: 24, padding: '0 8px', fontSize: 10.5 }}
+                onClick={() => {
+                  clearStreamError();
+                  closeTavern();
+                  setScreen('settings', { settingsSub: 'api' });
+                }}
+                className="btn-glass tactile"
+                style={{ height: 28, padding: '0 11px', fontSize: 11.5 }}
               >
-                {c.name}
+                配置 / 检查 API
+              </button>
+              <button
+                onClick={clearStreamError}
+                style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginLeft: 'auto' }}
+              >
+                收起
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 3 Plot Choices inside Tavern (when available) */}
+        {!stream.active && choices.length > 0 && (
+          <div className="choices-panel" style={{ marginTop: 4 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '0 4px',
+              }}
+            >
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 500,
+                  color: 'var(--ink-muted)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                }}
+              >
+                <IconSparkles size={12} style={{ color: 'var(--accent)' }} />
+                接下来的走向
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <button
+                  type="button"
+                  disabled={choicesLoading}
+                  onClick={() => generateChoices(false)}
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--accent)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    opacity: choicesLoading ? 0.5 : 1,
+                  }}
+                >
+                  <IconCycle size={11} />
+                  {choicesLoading ? '生成中…' : '换一批'}
+                </button>
+                <button
+                  type="button"
+                  onClick={clearChoices}
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--ink-muted)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 2,
+                  }}
+                >
+                  <IconClose size={11} />
+                  收起
+                </button>
+              </div>
+            </div>
+            {choices.slice(0, 3).map((opt, idx) => (
+              <button
+                key={`${idx}-${opt}`}
+                type="button"
+                onClick={() => runContinue(opt, { appendUserBubble: true })}
+                className="choice-option-btn tactile"
+              >
+                <span className="choice-idx">0{idx + 1}</span>
+                <span style={{ flex: 1 }}>{opt}</span>
               </button>
             ))}
           </div>
         )}
       </div>
 
-      {/* Quoted Paragraph Banner (when opened from Reader "问角色") */}
-      {tavernQuote && (
-        <div
-          className="glass-card"
-          style={{
-            padding: '8px 11px',
-            borderRadius: 12,
-            fontSize: 11.5,
-            color: 'var(--ink-muted)',
-            borderLeft: '2.5px solid var(--accent)',
-          }}
-        >
-          引用正文：「{tavernQuote.slice(0, 72)}
-          {tavernQuote.length > 72 ? '…' : ''}」
-        </div>
-      )}
-
-      {/* Messages Stream */}
+      {/* Bottom Unified Composer */}
       <div
-        ref={listRef}
-        className="no-scroll"
         style={{
+          padding: '10px 14px calc(16px + var(--safe-bottom))',
+          borderTop: '0.5px solid var(--divider)',
+          background: 'var(--subbar-bg)',
+          backdropFilter: 'blur(18px)',
+          WebkitBackdropFilter: 'blur(18px)',
           display: 'flex',
           flexDirection: 'column',
-          gap: 10,
-          maxHeight: 300,
-          overflowY: 'auto',
-          padding: '2px 0',
+          gap: 8,
+          flexShrink: 0,
         }}
       >
-        {(session?.messages ?? []).map((m) => (
-          <div
-            key={m.id}
-            style={{
-              alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
-              maxWidth: m.role === 'user' ? '82%' : '90%',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 4,
-            }}
-          >
-            {editingMsgId === m.id ? (
-              <div className="glass-card" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <textarea
-                  className="field"
-                  rows={3}
-                  value={editMsgText}
-                  onChange={(e) => setEditMsgText(e.target.value)}
-                />
-                <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-                  <button
-                    onClick={() => setEditingMsgId(null)}
-                    className="btn-glass"
-                    style={{ height: 26, padding: '0 10px', fontSize: 11 }}
-                  >
-                    取消
-                  </button>
-                  <button
-                    onClick={() => handleSaveEditMsg(m.id)}
-                    className="btn-primary"
-                    style={{ height: 26, padding: '0 10px', fontSize: 11 }}
-                  >
-                    保存
-                  </button>
-                </div>
-              </div>
-            ) : m.role === 'user' ? (
-              <div
-                style={{
-                  padding: '10px 13px',
-                  borderRadius: '16px 16px 4px 16px',
-                  background: 'var(--primary-bg)',
-                  color: 'var(--primary-ink)',
-                  fontSize: 13,
-                  lineHeight: 1.6,
-                }}
-              >
-                {m.text}
-              </div>
-            ) : (
-              <div
-                className="glass-card serif"
-                style={{
-                  padding: '11px 14px',
-                  borderRadius: '16px 16px 16px 4px',
-                  fontSize: 13.5,
-                  lineHeight: 1.72,
-                  whiteSpace: 'pre-wrap',
-                }}
-              >
-                {m.text}
-              </div>
-            )}
-
-            <div
+        {!stream.active && choices.length === 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <button
+              type="button"
+              disabled={choicesLoading}
+              onClick={() => generateChoices(false)}
+              className="btn-glass tactile"
               style={{
-                display: 'flex',
-                gap: 10,
-                fontSize: 10.5,
-                color: 'var(--ink-faint)',
-                justifyContent: m.role === 'user' ? 'flex-end' : 'flex-start',
-                padding: '0 4px',
+                height: 28,
+                padding: '0 11px',
+                fontSize: 11,
+                color: 'var(--accent)',
+                opacity: choicesLoading ? 0.6 : 1,
               }}
             >
-              {m.role === 'ai' && (
-                <button onClick={() => handleRegenerate(m.id)} style={{ color: 'var(--ink-muted)' }}>
-                  重说
-                </button>
-              )}
-              <button
-                onClick={() => {
-                  setEditingMsgId(m.id);
-                  setEditMsgText(m.text);
-                }}
-                style={{ color: 'var(--ink-muted)' }}
-              >
-                编辑
-              </button>
-              <button onClick={() => handleDeleteMsg(m.id)} style={{ color: 'var(--ink-muted)' }}>
-                删除
-              </button>
-            </div>
-          </div>
-        ))}
-
-        {sending && (
-          <div
-            className="glass-card serif"
-            style={{
-              alignSelf: 'flex-start',
-              maxWidth: '90%',
-              padding: '11px 14px',
-              borderRadius: '16px 16px 16px 4px',
-              fontSize: 13.5,
-              lineHeight: 1.72,
-              whiteSpace: 'pre-wrap',
-            }}
-          >
-            {streamingReply || '正在回应…'}
-            <span className="stream-cursor" />
+              <IconSparkles size={12} />
+              <span>{choicesLoading ? '正在生成选项…' : '生成 3 个选项'}</span>
+            </button>
+            <span style={{ fontSize: 10.5, color: 'var(--ink-faint)' }}>
+              与小说正文实时同步
+            </span>
           </div>
         )}
-      </div>
 
-      {errorMsg && (
-        <div className="inline-err" style={{ marginTop: 0 }}>
-          <div>{errorMsg}</div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button
-              onClick={() => {
-                closeTavern();
-                setScreen('settings', { settingsSub: 'api' });
-              }}
-              className="btn-primary tactile"
-              style={{ height: 28, padding: '0 11px', fontSize: 11 }}
-            >
-              去配置 API
-            </button>
-            <button
-              onClick={() => setErrorMsg(null)}
-              style={{ fontSize: 11, color: 'var(--ink-muted)' }}
-            >
-              关闭
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Chat Composer */}
-      <div style={{ display: 'flex', gap: 8 }}>
-        <input
-          className="field"
-          placeholder={`向${effectiveChar.name}输入对白或动作…`}
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              handleSend();
-            }
-          }}
-        />
-        {sending ? (
-          <button
-            onClick={() => {
-              abortRef.current?.abort();
-              showToast('已停止回复');
+        <div className="director-bar">
+          <input
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleSend();
+              }
             }}
-            className="btn-glass tactile"
-            style={{ height: 42, padding: '0 14px', fontSize: 12.5, flexShrink: 0 }}
-          >
-            停止
-          </button>
-        ) : (
+            placeholder="输入对白、动作，或直接发送推进剧情…"
+            disabled={stream.active}
+          />
           <button
             onClick={handleSend}
-            className="btn-primary tactile"
-            style={{ height: 42, padding: '0 16px', fontSize: 12.5, flexShrink: 0 }}
+            className={stream.active ? 'btn-glass tactile' : 'btn-primary tactile'}
+            style={{ height: 32, padding: '0 14px', fontSize: 12, flexShrink: 0 }}
           >
-            发送
+            {stream.active ? '停止' : input.trim() ? '发送' : '推进 →'}
           </button>
-        )}
+        </div>
       </div>
-    </BottomSheet>
+
+      {/* Illustration Lightbox */}
+      {lightboxUrl && (
+        <div
+          className="dialog-backdrop"
+          onClick={() => setLightboxUrl(null)}
+          style={{ padding: 16 }}
+        >
+          <img
+            src={lightboxUrl}
+            alt="插画预览"
+            style={{
+              maxWidth: '100%',
+              maxHeight: '80%',
+              borderRadius: 18,
+              boxShadow: '0 24px 54px rgba(0,0,0,0.55)',
+            }}
+          />
+        </div>
+      )}
+    </section>
   );
 };

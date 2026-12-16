@@ -162,3 +162,69 @@ export const IconEchoMark: React.FC<IconProps> = ({ size = 28, style }) => (
     <circle cx="24" cy="33.5" r="2.2" fill="currentColor" />
   </svg>
 );
+
+export const IconRewrite: React.FC<IconProps> = ({ size = 14, style }) => (
+  <svg {...base(size)} strokeWidth={1.5} style={style}>
+    <path d="M3 12a9 9 0 0 1 15.36-6.36L21 8" />
+    <polyline points="21 3 21 8 16 8" />
+    <path d="M21 12a9 9 0 0 1-15.36 6.36L3 16" />
+    <polyline points="3 21 3 16 8 16" />
+  </svg>
+);
+
+export const IconAdvance: React.FC<IconProps> = ({ size = 14, style }) => (
+  <svg {...base(size)} strokeWidth={1.5} style={style}>
+    <polygon points="5 4 15 12 5 20 5 4" />
+    <line x1="19" y1="5" x2="19" y2="19" />
+  </svg>
+);
+
+export const IconRewind: React.FC<IconProps> = ({ size = 14, style }) => (
+  <svg {...base(size)} strokeWidth={1.5} style={style}>
+    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+    <polyline points="3 3 3 8 8 8" />
+    <polyline points="12 7 12 12 15.5 14" />
+  </svg>
+);
+
+export const IconSparkles: React.FC<IconProps> = ({ size = 14, style }) => (
+  <svg {...base(size)} strokeWidth={1.5} style={style}>
+    <path d="M12 3l1.6 4.8L18.4 9.4l-4.8 1.6L12 15.8l-1.6-4.8-4.8-1.6 4.8-1.6L12 3z" />
+    <path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z" />
+  </svg>
+);
+
+export const IconChevronDown: React.FC<IconProps> = ({ size = 14, style }) => (
+  <svg
+    {...base(size)}
+    strokeWidth={1.5}
+    style={{ color: 'var(--ink-muted)', flexShrink: 0, ...style }}
+  >
+    <path d="M6 9l6 6 6-6" />
+  </svg>
+);
+
+export const IconSearch: React.FC<IconProps> = ({ size = 14, style }) => (
+  <svg
+    {...base(size)}
+    strokeWidth={1.5}
+    style={{ color: 'var(--ink-faint)', flexShrink: 0, ...style }}
+  >
+    <circle cx="11" cy="11" r="7" />
+    <line x1="20" y1="20" x2="16.2" y2="16.2" />
+  </svg>
+);
+
+export const IconCheck: React.FC<IconProps> = ({ size = 14, style }) => (
+  <svg {...base(size)} strokeWidth={1.8} style={style}>
+    <polyline points="20 6 9 17 4 12" />
+  </svg>
+);
+
+export const IconClose: React.FC<IconProps> = ({ size = 13, style }) => (
+  <svg {...base(size)} strokeWidth={1.6} style={style}>
+    <line x1="18" y1="6" x2="6" y2="18" />
+    <line x1="6" y1="6" x2="18" y2="18" />
+  </svg>
+);
+

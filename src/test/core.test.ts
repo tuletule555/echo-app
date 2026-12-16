@@ -7,6 +7,7 @@ import {
   countWordsInText,
   getActivePath,
   getActiveVariant,
+  groupPathByTurn,
 } from '@/core/narrative/storyTree';
 import { decodePngCharacter } from '@/core/compat/pngCharaDecoder';
 import { evaluateLorebooks } from '@/core/compat/lorebookEngine';
@@ -14,8 +15,11 @@ import { expandMacros } from '@/core/compat/macroEngine';
 import { applyRegexRules, extractThinkingFromStream } from '@/core/compat/regexEngine';
 import { parseEpubBuffer, splitNovelIntoChapters } from '@/core/compat/importers';
 import {
+  extractChoicesFromOutput,
   nodesToTheaterBeats,
+  paginateTextForTheater,
   parseMultiParagraphOutput,
+  parseStandaloneChoices,
   stripImplicitTagsForDisplay,
 } from '@/core/narrative/theaterParser';
 import { composeNarrativePrompt } from '@/core/narrative/contextComposer';
@@ -541,4 +545,121 @@ describe('Context Composer, Implicit Theater Parser & API Gateways', () => {
 
     vi.unstubAllGlobals();
   });
+
+  it('11. Implicit choices protocol extraction, live streaming strip & standalone choice parser', () => {
+    const raw =
+      '廊尽头的壁灯晃了一下。\n\n[[choices]]推开西厢木门|先去柜台翻看账册|转身询问门外雨声[[/choices]]';
+    const { prose, choices } = extractChoicesFromOutput(raw);
+    expect(prose).toBe('廊尽头的壁灯晃了一下。');
+    expect(choices).toEqual(['推开西厢木门', '先去柜台翻看账册', '转身询问门外雨声']);
+
+    // Partial unclosed choices tag during streaming must be hidden cleanly
+    const partial = '雨滴敲在窗棂上。\n[[choices]]推门而出|再等片刻';
+    expect(stripImplicitTagsForDisplay(partial)).toBe('雨滴敲在窗棂上。');
+
+    // Standalone choice response parser strips numbering
+    const standalone = '1. 顺着湿润脚印上楼\n2. 压低声音试探掌柜\n3. 假装回房暗中观察';
+    expect(parseStandaloneChoices(standalone)).toEqual([
+      '顺着湿润脚印上楼',
+      '压低声音试探掌柜',
+      '假装回房暗中观察',
+    ]);
+  });
+
+  it('12. Theater pagination splits long paragraphs at sentence boundaries for zero-scroll VN display', () => {
+    const longPara =
+      '秋雨在深夜越下越急，屋檐下的水线连成一道薄幕。' +
+      '他低头看了眼掌心里的旧铜钥，齿痕上还沾着一点早已发黑的蜡屑。' +
+      '楼上传来极轻的脚步声，似乎有人正隔着木板听着堂内的动静。' +
+      '灯芯噼啪轻响，光影瞬间摇曳起来，把墙上的影子拉得很长很长。' +
+      '他没有抬头，只是缓慢地将茶盏放回桌面，发出一声清脆的轻碰。' +
+      '窗外忽然掠过一道惨白的电光，将院中枯树照得一清二楚。';
+
+    const pages = paginateTextForTheater(longPara, 90);
+    expect(pages.length).toBeGreaterThanOrEqual(2);
+    for (const p of pages) {
+      expect(p.length).toBeLessThanOrEqual(95);
+    }
+    expect(pages.join('')).toBe(longPara);
+  });
+
+  it('13. Turn grouping, lossless turn rewrite & rewind-to-node cleanup', async () => {
+    const db = new EchoDatabase(`echo_turn_test_${Date.now()}`);
+    const localRepo = new EchoRepository(db);
+    const { book, nodes } = await localRepo.createBookWithInitialParagraphs({
+      title: '测试书目',
+      genre: '悬疑',
+      apiId: null,
+      imageApiId: null,
+      styleId: 'st-restrained',
+      presentCharIds: [],
+      mountedAssetIds: [],
+      paragraphs: [{ text: '开篇第一段。', source: 'user' }],
+    });
+
+    const chId = book.activeChapterId;
+    const t1 = 'turn-a';
+    const n2 = await localRepo.appendNodeToChapter({
+      bookId: book.id,
+      chapterId: chId,
+      turnId: t1,
+      afterNodeId: nodes[0].id,
+      text: '第一轮续写上段。',
+      source: 'ai',
+    });
+    const n3 = await localRepo.appendNodeToChapter({
+      bookId: book.id,
+      chapterId: chId,
+      turnId: t1,
+      afterNodeId: n2.node.id,
+      text: '第一轮续写下段。',
+      source: 'ai',
+    });
+    const t2 = 'turn-b';
+    const n4 = await localRepo.appendNodeToChapter({
+      bookId: book.id,
+      chapterId: chId,
+      turnId: t2,
+      afterNodeId: n3.node.id,
+      text: '第二轮续写尾段。',
+      source: 'ai',
+    });
+
+    let all = await localRepo.listChapterNodes(book.id, chId);
+    let updatedBook = (await localRepo.getBook(book.id))!;
+    let path = getActivePath(all, updatedBook.chapters[0].rootNodeId);
+    const groups = groupPathByTurn(path);
+    expect(groups.length).toBe(3);
+    expect(groups[1].nodes.length).toBe(2);
+
+    // Rewrite multi-paragraph turn-a as sibling branch while preserving turn-b downstream
+    await localRepo.rewriteTurnAsSiblingBranch({
+      bookId: book.id,
+      chapterId: chId,
+      firstNodeId: n2.node.id,
+      lastNodeId: n3.node.id,
+      turnId: 'turn-a-v2',
+      paragraphs: [{ text: '重写后的新第一轮。', source: 'ai' }],
+    });
+
+    all = await localRepo.listChapterNodes(book.id, chId);
+    updatedBook = (await localRepo.getBook(book.id))!;
+    path = getActivePath(all, updatedBook.chapters[0].rootNodeId);
+    expect(path.map((n) => getActiveVariant(n).text)).toEqual([
+      '开篇第一段。',
+      '重写后的新第一轮。',
+      '第二轮续写尾段。',
+    ]);
+
+    // Rewind to opening paragraph — removes downstream nodes completely
+    await localRepo.rewindToNode(book.id, chId, nodes[0].id);
+    all = await localRepo.listChapterNodes(book.id, chId);
+    updatedBook = (await localRepo.getBook(book.id))!;
+    path = getActivePath(all, updatedBook.chapters[0].rootNodeId);
+    expect(path.length).toBe(1);
+    expect(path[0].id).toBe(nodes[0].id);
+    expect(all.some((n) => n.id === n4.node.id)).toBe(false);
+    await db.delete();
+  });
 });
+

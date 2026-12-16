@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useEchoStore } from '@/store/useEchoStore';
 import {
   getThemeMeta,
@@ -16,6 +16,8 @@ import { pingImageApi } from '@/core/api/imageGateway';
 import { formatWordCount, makeId } from '@/core/narrative/storyTree';
 import { StyleGrid } from '@/components/StyleGrid';
 import { BottomSheet } from '@/components/BottomSheet';
+import { GlassSelect, SearchableModelSelect } from '@/components/GlassSelect';
+import type { GlassSelectOption } from '@/components/GlassSelect';
 import {
   IconApi,
   IconBasic,
@@ -79,9 +81,12 @@ export const GlobalSettingsScreen: React.FC = () => {
   const [apiTab, setApiTab] = useState<'text' | 'image'>('text');
   const [apiForm, setApiForm] = useState<ApiFormDraft | null>(null);
   const [providerSheetOpen, setProviderSheetOpen] = useState(false);
-  const [fetchedModels, setFetchedModels] = useState<string[] | null>(null);
+  const [liveModels, setLiveModels] = useState<string[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
+  const [modelFetchHint, setModelFetchHint] = useState<string | null>(null);
   const [pingingId, setPingingId] = useState<string | null>(null);
+  const lastFetchSigRef = useRef<string>('');
+  const fetchSeqRef = useRef<number>(0);
 
   useEffect(() => {
     setInSubTier(Boolean(sub));
@@ -111,6 +116,9 @@ export const GlobalSettingsScreen: React.FC = () => {
   const curThemeMeta = getThemeMeta(settings.theme);
 
   const openApiEditor = (kind: 'text' | 'image', existing?: TextApiConfig | ImageApiConfig) => {
+    setLiveModels([]);
+    setModelFetchHint(null);
+    lastFetchSigRef.current = '';
     const list = kind === 'text' ? settings.textApis : settings.imageApis;
     if (existing) {
       const prov =
@@ -236,40 +244,75 @@ export const GlobalSettingsScreen: React.FC = () => {
     }
   };
 
-  const handleFetchModels = async () => {
-    if (!apiForm) return;
-    if (apiForm.kind === 'image') {
-      const prov = getImageProvider(apiForm.provider);
-      setFetchedModels(prov.models.length ? prov.models : ['custom-image-model']);
-      return;
-    }
-    setFetchingModels(true);
-    try {
-      const tempApi: TextApiConfig = {
-        id: 'probe',
-        provider: apiForm.provider,
-        protocol: (apiForm.protocol as TextProtocol) || 'auto',
-        name: apiForm.name,
-        url: apiForm.url,
-        key: apiForm.key,
-        model: apiForm.model,
-        latency: '',
-        ok: false,
-      };
-      const models = await fetchAvailableTextModels(tempApi);
-      setFetchedModels(models);
-    } catch (err) {
-      const prov = getTextProvider(apiForm.provider);
-      if (prov.models.length) {
-        setFetchedModels(prov.models);
-        showToast(`在线拉取失败，已列出常用模型（${err instanceof Error ? err.message : ''}）`);
-      } else {
-        showToast(`拉取失败：${err instanceof Error ? err.message : String(err)}`);
+  const autoFetchModels = useCallback(
+    async (draft: ApiFormDraft | null, force = false) => {
+      if (!draft) return;
+      if (draft.kind === 'image') {
+        setLiveModels([]);
+        setModelFetchHint(null);
+        return;
       }
-    } finally {
-      setFetchingModels(false);
-    }
-  };
+      const trimmedUrl = draft.url.trim();
+      const trimmedKey = draft.key.trim();
+      const isLocal = draft.provider === 'ollama';
+      const ready = Boolean(trimmedUrl) && (isLocal || trimmedKey.length >= 6);
+      if (!ready) {
+        setLiveModels([]);
+        setModelFetchHint(null);
+        return;
+      }
+
+      const sig = `${draft.provider}|${draft.protocol}|${trimmedUrl}|${trimmedKey}`;
+      if (!force && lastFetchSigRef.current === sig) return;
+
+      const seq = ++fetchSeqRef.current;
+      setFetchingModels(true);
+      setModelFetchHint(null);
+      try {
+        const tempApi: TextApiConfig = {
+          id: 'probe',
+          provider: draft.provider,
+          protocol: (draft.protocol as TextProtocol) || 'auto',
+          name: draft.name,
+          url: trimmedUrl,
+          key: trimmedKey,
+          model: draft.model,
+          latency: '',
+          ok: false,
+        };
+        const models = await fetchAvailableTextModels(tempApi);
+        if (seq !== fetchSeqRef.current) return;
+        lastFetchSigRef.current = sig;
+        setLiveModels(models);
+        setModelFetchHint(null);
+      } catch {
+        if (seq !== fetchSeqRef.current) return;
+        setLiveModels([]);
+        setModelFetchHint('自动拉取未成功，已展示常用模型（可搜索或直接输入）');
+      } finally {
+        if (seq === fetchSeqRef.current) {
+          setFetchingModels(false);
+        }
+      }
+    },
+    []
+  );
+
+  // Automatically fetch model list whenever provider / protocol / Base URL / API key updates
+  useEffect(() => {
+    if (!apiForm) return;
+    const timer = window.setTimeout(() => {
+      autoFetchModels(apiForm, false);
+    }, 550);
+    return () => window.clearTimeout(timer);
+  }, [
+    apiForm?.kind,
+    apiForm?.provider,
+    apiForm?.protocol,
+    apiForm?.url,
+    apiForm?.key,
+    autoFetchModels,
+  ]);
 
   const row = (icon: React.ReactNode, title: string, value: string, target: GlobalSubId) => (
     <button onClick={() => setSub(target)} className="set-row">
@@ -307,6 +350,43 @@ export const GlobalSettingsScreen: React.FC = () => {
       ? getImageProvider(apiForm.provider)
       : getTextProvider(apiForm.provider)
     : null;
+
+  const protocolOptions: GlassSelectOption[] = useMemo(
+    () =>
+      apiForm?.kind === 'image'
+        ? [
+            { value: 'auto', label: '自动检测', desc: '按服务商或接口地址自动匹配' },
+            { value: 'openai', label: 'OpenAI 兼容', desc: '/images/generations' },
+            { value: 'seedream', label: '即梦 Seedream', desc: '火山引擎 / Ark 图像协议' },
+            { value: 'flux', label: 'Black Forest Labs (Flux)' },
+            { value: 'imagen', label: 'Google Imagen' },
+            { value: 'comfyui', label: 'ComfyUI', desc: '本地生图工作流' },
+          ]
+        : [
+            { value: 'auto', label: '自动检测', desc: '按接口地址与密钥自动识别' },
+            { value: 'openai', label: 'OpenAI 兼容', desc: 'Chat Completions / 通用中转站' },
+            { value: 'anthropic', label: 'Anthropic', desc: 'Claude Messages 协议' },
+            { value: 'gemini', label: 'Gemini', desc: 'Google GenerateContent 协议' },
+          ],
+    [apiForm?.kind]
+  );
+
+  const mergedModelOptions = useMemo(() => {
+    const preset = selectedProvMeta?.models ?? [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const m of [...liveModels, ...preset]) {
+      const cleaned = m.trim();
+      if (cleaned && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        out.push(cleaned);
+      }
+    }
+    if (apiForm?.model.trim() && !seen.has(apiForm.model.trim())) {
+      out.unshift(apiForm.model.trim());
+    }
+    return out;
+  }, [liveModels, selectedProvMeta?.models, apiForm?.model]);
 
   const exportTargetBook = exportTargetBookId
     ? books.find((b) => b.id === exportTargetBookId) ?? null
@@ -923,6 +1003,7 @@ export const GlobalSettingsScreen: React.FC = () => {
                 </div>
                 {(
                   [
+                    ['autoChoices', '续写后自动生成剧情选项', '开启后每次续写完给出 3 个选项；关闭后需点击按钮生成'],
                     ['autoSummary', '自动章节摘要', '每推进数段后台自动沉淀长期记忆线索'],
                     ['macroCompat', '酒馆正则宏 {{user}}/{{char}}', '全局兼容 SillyTavern 占位宏变量'],
                   ] as Array<[keyof EngineSettings, string, string]>
@@ -1273,7 +1354,7 @@ export const GlobalSettingsScreen: React.FC = () => {
             style={{
               flex: 1,
               overflowY: 'auto',
-              padding: '16px 18px calc(44px + var(--safe-bottom))',
+              padding: '16px 18px calc(64px + var(--safe-bottom))',
               display: 'flex',
               flexDirection: 'column',
               gap: 13,
@@ -1339,29 +1420,11 @@ export const GlobalSettingsScreen: React.FC = () => {
               <>
                 <div>
                   <div className="set-group-title">协议</div>
-                  <select
-                    className="field"
+                  <GlassSelect
                     value={apiForm.protocol}
-                    onChange={(e) => setApiForm({ ...apiForm, protocol: e.target.value })}
-                  >
-                    {apiForm.kind === 'image' ? (
-                      <>
-                        <option value="auto">自动检测</option>
-                        <option value="openai">OpenAI 兼容</option>
-                        <option value="seedream">即梦 Seedream</option>
-                        <option value="flux">Black Forest Labs (Flux)</option>
-                        <option value="imagen">Google Imagen</option>
-                        <option value="comfyui">ComfyUI</option>
-                      </>
-                    ) : (
-                      <>
-                        <option value="auto">自动检测</option>
-                        <option value="openai">OpenAI 兼容</option>
-                        <option value="anthropic">Anthropic</option>
-                        <option value="gemini">Gemini</option>
-                      </>
-                    )}
-                  </select>
+                    options={protocolOptions}
+                    onChange={(nextProto) => setApiForm({ ...apiForm, protocol: nextProto })}
+                  />
                 </div>
                 <div>
                   <div className="set-group-title">接口地址 (Base URL)</div>
@@ -1387,30 +1450,17 @@ export const GlobalSettingsScreen: React.FC = () => {
             </div>
 
             <div>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '0 6px 7px',
-                }}
-              >
-                <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--ink-muted)' }}>
-                  模型
-                </span>
-                <button
-                  disabled={fetchingModels}
-                  onClick={handleFetchModels}
-                  style={{ fontSize: 11.5, color: 'var(--accent)', fontWeight: 500 }}
-                >
-                  {fetchingModels ? '拉取中…' : '拉取模型列表'}
-                </button>
-              </div>
-              <input
-                className="field"
-                placeholder="输入或拉取模型 ID"
+              <div className="set-group-title">模型</div>
+              <SearchableModelSelect
                 value={apiForm.model}
-                onChange={(e) => setApiForm({ ...apiForm, model: e.target.value })}
+                models={mergedModelOptions}
+                loading={fetchingModels}
+                liveCount={liveModels.length}
+                statusHint={modelFetchHint}
+                placeholder="点击选择或搜索模型 ID"
+                onChange={(m) => setApiForm({ ...apiForm, model: m })}
+                onOpen={() => autoFetchModels(apiForm, false)}
+                onRefresh={() => autoFetchModels(apiForm, true)}
               />
             </div>
 
@@ -1437,6 +1487,9 @@ export const GlobalSettingsScreen: React.FC = () => {
               key={p.id}
               onClick={() => {
                 if (!apiForm) return;
+                setLiveModels([]);
+                setModelFetchHint(null);
+                lastFetchSigRef.current = '';
                 setApiForm({
                   ...apiForm,
                   provider: p.id,
@@ -1466,27 +1519,6 @@ export const GlobalSettingsScreen: React.FC = () => {
             </button>
           ))}
         </div>
-      </BottomSheet>
-
-      {/* Fetched Models Sheet */}
-      <BottomSheet
-        open={Boolean(fetchedModels)}
-        title={`可用模型列表 (${fetchedModels?.length ?? 0})`}
-        onClose={() => setFetchedModels(null)}
-      >
-        {(fetchedModels ?? []).map((m) => (
-          <button
-            key={m}
-            onClick={() => {
-              if (apiForm) setApiForm({ ...apiForm, model: m });
-              setFetchedModels(null);
-            }}
-            className="btn-glass tactile"
-            style={{ height: 40, fontSize: 13, padding: '0 14px', justifyContent: 'flex-start' }}
-          >
-            {m}
-          </button>
-        ))}
       </BottomSheet>
 
       {/* Persona Editor Sheet */}

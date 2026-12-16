@@ -20,9 +20,11 @@ export interface ChatMessage {
 }
 
 export type NarrativeTask =
-  | { type: 'continue'; directorInstruction?: string }
+  | { type: 'continue'; directorInstruction?: string; afterNodeId?: string | null }
   | { type: 'rewrite'; targetNodeId: string; instruction?: string }
+  | { type: 'rewrite_turn'; firstNodeId: string; lastNodeId: string; originalTexts: string[]; instruction?: string }
   | { type: 'branch'; targetNodeId: string; instruction?: string }
+  | { type: 'generate_choices' }
   | {
       type: 'tavern_chat';
       character: Asset;
@@ -186,15 +188,22 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
       ? `你正在「回声 · Echo」的时间锚点酒馆中扮演角色「${task.character.name}」，与用户「${macroCtx.user}」在当前剧情节点展开沉浸式对戏。严格保持角色性格与当前时间线记忆，不跳脱出戏，不替用户发言。`
       : task.type === 'auto_summary'
         ? '你是资深故事编辑，请从下方最新剧情中提炼 1-2 条最关键的剧情记忆线索（人物动机、关键物证、重要约定或转折），每条不超过 45 字，每行一条纯文本，不要序号前缀。'
-        : [
-            '你是「回声 · Echo」的出版级交互小说主笔。请以干净、克制的出版小说正文形式推进故事，不输出任何元评论、选项菜单、标题或“好的/接下来”等助手口吻。',
-            presentNames.length
-              ? `剧场隐式结构协议：若某段为明确的角色台词对白，请在段首加上 [[speaker:角色名]]（例如 [[speaker:${presentNames[0]}]]「台词」）；纯旁白与动作描写段落无需任何标签。在场角色：${presentNames.join('、')}。`
-              : '纯旁白段落直接输出正文；明确角色对白可在段首标注 [[speaker:角色名]]。',
-            settings.isAdult
-              ? '内容边界：用户已确认成年模式（18+），在符合故事美学与角色逻辑的前提下，允许细腻的亲密情感与成熟成人向张力描写。'
-              : '内容边界：保持健康克制的出版物尺度，避免露骨色情与极端暴力描写。',
-          ].join('\n');
+        : task.type === 'generate_choices'
+          ? '你是交互小说剧情策划。请根据下方最新剧情走向，构思 3 个风格不同、具体可执行的下一步剧情推进选项（每个选项 10–26 字，不要解释、不要寒暄）。严格按格式输出：[[choices]]选项一|选项二|选项三[[/choices]]'
+          : [
+              '你是「回声 · Echo」的出版级交互小说主笔。请以干净、克制的出版小说正文形式推进故事，不输出任何元评论、标题或“好的/接下来”等助手口吻。',
+              presentNames.length
+                ? `剧场隐式结构协议：若某段为明确的角色台词对白，请在段首加上 [[speaker:角色名]]（例如 [[speaker:${presentNames[0]}]]「台词」）；纯旁白与动作描写段落无需任何标签。在场角色：${presentNames.join('、')}。`
+                : '纯旁白段落直接输出正文；明确角色对白可在段首标注 [[speaker:角色名]]。',
+              task.type === 'continue' && settings.engine.autoChoices
+                ? '剧情选项协议：在正文全部结束后，另起一行严格输出 3 个简短具体的后续剧情推进选项（每项 10–24 字，用 | 分隔），格式：[[choices]]选项一|选项二|选项三[[/choices]]。正文中不要出现选项菜单。'
+                : '',
+              settings.isAdult
+                ? '内容边界：用户已确认成年模式（18+），在符合故事美学与角色逻辑的前提下，允许细腻的亲密情感与成熟成人向张力描写。'
+                : '内容边界：保持健康克制的出版物尺度，避免露骨色情与极端暴力描写。',
+            ]
+              .filter(Boolean)
+              .join('\n');
 
   // Layer 2: Book Writing Style + Anti-Slop
   const styleBlock = [
@@ -295,6 +304,16 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
     if (idx >= 0) {
       contextNodes = activePath.slice(0, idx);
     }
+  } else if (task.type === 'rewrite_turn') {
+    const idx = activePath.findIndex((n) => n.id === task.firstNodeId);
+    if (idx >= 0) {
+      contextNodes = activePath.slice(0, idx);
+    }
+  } else if (task.type === 'continue' && task.afterNodeId) {
+    const idx = activePath.findIndex((n) => n.id === task.afterNodeId);
+    if (idx >= 0) {
+      contextNodes = activePath.slice(0, idx + 1);
+    }
   }
 
   // Take trailing paragraphs fitting within historyBudget
@@ -386,6 +405,29 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
     messages.push({
       role: 'user',
       content: m(`【最新正文片段】\n${recent}\n\n请提炼 1-2 条最关键的剧情长期记忆线索：`),
+    });
+  } else if (task.type === 'generate_choices') {
+    const recent = selectedParagraphs.slice(-6).join('\n\n');
+    messages.push({
+      role: 'user',
+      content: m(
+        `【当前最新剧情】\n${recent || '故事刚刚开始。'}\n\n请给出 3 个截然不同的下一步剧情推进选项，严格格式：[[choices]]选项一|选项二|选项三[[/choices]]`
+      ),
+    });
+  } else if (task.type === 'rewrite_turn') {
+    const beforeText = renderStoryWithDepthNotes();
+    messages.push({
+      role: 'user',
+      content: m(
+        [
+          `【当前章节】${chapterTitle || '正文'}`,
+          beforeText ? `【前文】\n${beforeText}` : '',
+          `【需要重新演绎的原片段】\n${task.originalTexts.join('\n\n')}`,
+          `任务：承接前文，按「${style.name}」文风重新改写这一轮剧情片段（1–3 段），呈现不同的表达张力或细节切入点，不要重复前文。${task.instruction ? `补充要求：${task.instruction}` : ''}`,
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+      ),
     });
   } else if (task.type === 'rewrite') {
     const targetNode = activePath.find((n) => n.id === task.targetNodeId);

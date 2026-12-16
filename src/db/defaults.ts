@@ -169,6 +169,7 @@ export function createDefaultGlobalSettings(): GlobalSettings {
       foldCoT: true,
       antiSlop: true,
       macroCompat: true,
+      autoChoices: true,
     },
     textApis: [],
     imageApis: [],
@@ -210,7 +211,7 @@ export function buildDemoAsset(kind: 'character' | 'worldbook' | 'preset' | 'rul
         spec: 'chara_card_v3',
         description: '沈砚，二十八岁，前大理寺录事，现独自查访江南旧案。身形清瘦，常着青灰素袍，携一把竹骨微裂的油纸伞。',
         personality: '寡言、克制、敏锐，习惯从茶温、墨迹与微小的停顿里察觉破绽。',
-        scenario: '秋雨连绵的亥时，投宿官道旁的无名驿栈。',
+        scenario: '秋雨连绵的亥时，独行投宿旧官道旁的孤驿。',
         first_mes: '雨势越来越密了。你刚才盯着柜台后的蓝皮账册看了许久，可是察觉了什么？',
         mes_example: '',
         system_prompt: '',
@@ -226,9 +227,9 @@ export function buildDemoAsset(kind: 'character' | 'worldbook' | 'preset' | 'rul
     return {
       id: `wb-demo-${now}`,
       type: 'worldbook',
-      name: '无名驿旧案录',
+      name: '江南旧案风物志',
       tag: '世界书 · 3 词条',
-      bio: '收录江南旧官道、亥时三刻落锁规矩与徽州茶商失踪案线索。',
+      bio: '收录江南旧官道、亥时三刻落锁规矩与茶商失踪案线索。',
       worldbookData: {
         scanDepth: 4,
         tokenBudget: 1200,
@@ -236,10 +237,10 @@ export function buildDemoAsset(kind: 'character' | 'worldbook' | 'preset' | 'rul
         entries: [
           {
             id: `le-${now}-1`,
-            keys: ['无名驿', '客栈', '落锁'],
+            keys: ['客栈', '官道', '落锁'],
             secondaryKeys: [],
-            content: '无名驿坐落于江南废弃旧官道三岔口，规矩是亥时三刻必定落锁，落锁后二楼西厢灯火不可靠近。',
-            comment: '无名驿规矩',
+            content: '旧官道三岔口的孤驿规矩是亥时三刻必定落锁，落锁后二楼西厢灯火不可靠近。',
+            comment: '驿栈夜规',
             enabled: true,
             constant: false,
             selective: false,

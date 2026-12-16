@@ -19,7 +19,9 @@ import {
   extractThinkingFromStream,
 } from '@/core/compat/regexEngine';
 import {
+  extractChoicesFromOutput,
   parseMultiParagraphOutput,
+  parseStandaloneChoices,
   stripImplicitTagsForDisplay,
 } from '@/core/narrative/theaterParser';
 import { completeText, streamTextCompletion } from '@/core/api/textGateway';
@@ -102,6 +104,7 @@ interface EchoStore {
   confirmDialog: ConfirmDialogState | null;
 
   stream: StreamState;
+  choicesLoading: boolean;
   illustratingNodeId: string | null;
   illustratingStage: string;
   illustrationError: { nodeId: string; message: string } | null;
@@ -154,11 +157,18 @@ interface EchoStore {
   switchNodeSibling: (nodeId: string, targetSiblingId: string) => Promise<void>;
   editNodeText: (nodeId: string, text: string) => Promise<void>;
   deleteNodeFromPath: (nodeId: string) => Promise<void>;
+  rewindToNode: (targetNodeId: string) => Promise<void>;
 
-  // Narrative AI streaming & illustration
-  runContinue: (directorInstruction?: string) => Promise<void>;
+  // Narrative AI streaming, choices & illustration
+  runContinue: (
+    directorInstruction?: string,
+    opts?: { afterNodeId?: string | null; appendUserBubble?: boolean }
+  ) => Promise<void>;
   runRewriteNode: (nodeId: string, instruction?: string) => Promise<void>;
+  runRewriteTurn: (firstNodeId: string, lastNodeId: string) => Promise<void>;
   runForkBranchNode: (nodeId: string, instruction?: string) => Promise<void>;
+  generateChoices: (silent?: boolean) => Promise<void>;
+  clearChoices: () => Promise<void>;
   retryLastStream: () => Promise<void>;
   clearStreamError: () => void;
   abortStream: () => void;
@@ -170,7 +180,7 @@ interface EchoStore {
   setTheaterIdx: (idx: number) => void;
   setTheaterAuto: (auto: boolean) => void;
 
-  // Tavern
+  // Tavern (Unified StoryTree Viewport)
   openTavern: (charId?: string | null, quote?: string | null) => void;
   closeTavern: () => void;
   compileTavernToStory: (charId: string, messages: TavernMessage[]) => Promise<void>;
@@ -258,6 +268,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
   confirmDialog: null,
 
   stream: INITIAL_STREAM,
+  choicesLoading: false,
   illustratingNodeId: null,
   illustratingStage: '',
   illustrationError: null,
@@ -873,6 +884,14 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
     get().showToast('已移除该段落');
   },
 
+  rewindToNode: async (targetNodeId) => {
+    const book = get().books.find((b) => b.id === get().activeBookId);
+    if (!book) return;
+    await repo.rewindToNode(book.id, book.activeChapterId, targetNodeId);
+    await get().refreshActiveBookData();
+    get().showToast('已回到这一段');
+  },
+
   abortStream: () => {
     activeStreamAbort?.abort();
     activeStreamAbort = null;
@@ -882,7 +901,62 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
     set({ stream: { ...get().stream, error: null } });
   },
 
-  runContinue: async (directorInstruction) => {
+  clearChoices: async () => {
+    const book = get().books.find((b) => b.id === get().activeBookId);
+    if (!book) return;
+    await get().updateBook({ ...book, currentChoices: [] });
+  },
+
+  generateChoices: async (silent = false) => {
+    const { settings, books, activeBookId, activeNodes, assets, activeMemories } = get();
+    const book = books.find((b) => b.id === activeBookId);
+    if (!book) return;
+    const api = getEffectiveTextApi(settings, book);
+    if (!api) {
+      if (!silent) get().showToast('请先在 API 连接池配置文本模型');
+      return;
+    }
+
+    const ch = book.chapters.find((c) => c.id === book.activeChapterId);
+    const activePath = getActivePath(activeNodes, ch?.rootNodeId ?? null);
+    const mountedAssets = assets.filter((a) => book.mountedAssetIds.includes(a.id));
+    const style = getEffectiveStyle(settings, book);
+
+    set({ choicesLoading: true });
+    try {
+      const composed = composeNarrativePrompt({
+        book,
+        chapterTitle: ch?.title,
+        activePath,
+        mountedAssets,
+        memories: activeMemories,
+        style,
+        settings,
+        task: { type: 'generate_choices' },
+      });
+      const raw = await completeText(api, composed.messages, {
+        ...settings.params,
+        maxTokens: 280,
+        temp: 0.85,
+      });
+      const split = extractThinkingFromStream(raw, settings.engine.foldCoT);
+      const parsedChoices = parseStandaloneChoices(split.visible);
+      if (parsedChoices.length > 0) {
+        const latestBook = get().books.find((b) => b.id === book.id) ?? book;
+        await get().updateBook({ ...latestBook, currentChoices: parsedChoices });
+      } else if (!silent) {
+        get().showToast('未能生成剧情选项，请重试');
+      }
+    } catch (err) {
+      if (!silent) {
+        get().showToast(`生成选项失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    } finally {
+      set({ choicesLoading: false });
+    }
+  },
+
+  runContinue: async (directorInstruction, opts) => {
     const { settings, books, activeBookId, activeNodes, assets, activeMemories } = get();
     const book = books.find((b) => b.id === activeBookId);
     if (!book) return;
@@ -900,7 +974,40 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
     }
 
     const ch = book.chapters.find((c) => c.id === book.activeChapterId);
-    const activePath = getActivePath(activeNodes, ch?.rootNodeId ?? null);
+    let activePath = getActivePath(activeNodes, ch?.rootNodeId ?? null);
+    let anchorNodeId: string | null =
+      opts?.afterNodeId !== undefined
+        ? opts.afterNodeId
+        : activePath.length
+          ? activePath[activePath.length - 1].id
+          : null;
+
+    // Clear old choices while generating the next turn
+    if (book.currentChoices?.length) {
+      await get().updateBook({ ...book, currentChoices: [] });
+    }
+
+    // In Tavern mode, record the user's message directly into the shared StoryTree first
+    if (opts?.appendUserBubble && directorInstruction?.trim()) {
+      const persona = settings.personas.find((p) => p.active) ?? settings.personas[0];
+      const userTurnId = makeId('turn');
+      const appendedUser = await repo.appendNodeToChapter({
+        bookId: book.id,
+        chapterId: book.activeChapterId,
+        turnId: userTurnId,
+        afterNodeId: anchorNodeId,
+        text: directorInstruction.trim(),
+        speaker: persona?.name || '我',
+        charId: null,
+        source: 'user',
+      });
+      anchorNodeId = appendedUser.node.id;
+      await get().refreshActiveBookData();
+      const refreshedBook = get().books.find((b) => b.id === book.id) ?? book;
+      const refreshedCh = refreshedBook.chapters.find((c) => c.id === refreshedBook.activeChapterId);
+      activePath = getActivePath(get().activeNodes, refreshedCh?.rootNodeId ?? null);
+    }
+
     const mountedAssets = assets.filter((a) => book.mountedAssetIds.includes(a.id));
     const style = getEffectiveStyle(settings, book);
 
@@ -912,7 +1019,11 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       memories: activeMemories,
       style,
       settings,
-      task: { type: 'continue', directorInstruction },
+      task: {
+        type: 'continue',
+        directorInstruction: opts?.appendUserBubble ? undefined : directorInstruction,
+        afterNodeId: anchorNodeId,
+      },
     });
 
     activeStreamAbort?.abort();
@@ -923,7 +1034,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       stream: {
         active: true,
         mode: 'continue',
-        targetNodeId: null,
+        targetNodeId: anchorNodeId,
         visibleText: '',
         thinkingText: '',
         inThinking: false,
@@ -976,8 +1087,9 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       });
 
       const split = extractThinkingFromStream(rawAcc, settings.engine.foldCoT);
+      const { prose, choices } = extractChoicesFromOutput(split.visible);
       const regexed = applyRegexRules(
-        split.visible,
+        prose,
         composed.outputRules,
         'ai_output',
         composed.macroCtx
@@ -989,12 +1101,14 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
         throw new Error('模型未返回有效正文内容');
       }
 
-      let tailId: string | null = activePath.length ? activePath[activePath.length - 1].id : null;
+      const turnId = makeId('turn');
+      let tailId: string | null = anchorNodeId;
       for (let i = 0; i < paragraphs.length; i++) {
         const p = paragraphs[i];
         const appended = await repo.appendNodeToChapter({
           bookId: book.id,
           chapterId: book.activeChapterId,
+          turnId,
           afterNodeId: tailId,
           text: p.text,
           speaker: p.speaker,
@@ -1009,22 +1123,34 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       await get().refreshActiveBookData();
       set({ stream: INITIAL_STREAM });
 
+      // Persist extracted choices if autoChoices is ON; fallback silently if model omitted tag
+      if (settings.engine.autoChoices) {
+        if (choices.length > 0) {
+          const latestBook = get().books.find((b) => b.id === book.id);
+          if (latestBook) {
+            await get().updateBook({ ...latestBook, currentChoices: choices });
+          }
+        } else {
+          get().generateChoices(true).catch(() => {});
+        }
+      }
+
       // Optional background auto-summary every 6 paragraphs
       if (settings.engine.autoSummary && (activePath.length + paragraphs.length) % 6 === 0) {
         get().runAutoSummary(true).catch(() => {});
       }
     } catch (err) {
       if (controller.signal.aborted) {
-        // Keep whatever partial text arrived if meaningful, or simply cancel cleanly
         const partial = get().stream.visibleText.trim();
         if (partial.length >= 12) {
-          const tailId = activePath.length ? activePath[activePath.length - 1].id : null;
           const paragraphs = parseMultiParagraphOutput(partial, mountedAssets);
-          let curTail = tailId;
+          const turnId = makeId('turn');
+          let curTail = anchorNodeId;
           for (const p of paragraphs) {
             const res = await repo.appendNodeToChapter({
               bookId: book.id,
               chapterId: book.activeChapterId,
+              turnId,
               afterNodeId: curTail,
               text: p.text,
               speaker: p.speaker,
@@ -1039,6 +1165,162 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
           get().showToast('已停止生成');
         }
         set({ stream: INITIAL_STREAM });
+        return;
+      }
+      set((s) => ({
+        stream: {
+          ...s.stream,
+          active: false,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      }));
+    } finally {
+      if (activeStreamAbort === controller) activeStreamAbort = null;
+    }
+  },
+
+  runRewriteTurn: async (firstNodeId, lastNodeId) => {
+    const { settings, books, activeBookId, activeNodes, assets, activeMemories } = get();
+    const book = books.find((b) => b.id === activeBookId);
+    if (!book) return;
+    const api = getEffectiveTextApi(settings, book);
+    if (!api) {
+      set({
+        stream: {
+          ...INITIAL_STREAM,
+          error: '尚未配置文本模型 API，请先添加可用连接后再重写。',
+          lastRetryPayload: { mode: 'rewrite', targetNodeId: firstNodeId },
+        },
+      });
+      return;
+    }
+
+    const ch = book.chapters.find((c) => c.id === book.activeChapterId);
+    const activePath = getActivePath(activeNodes, ch?.rootNodeId ?? null);
+    const startIdx = activePath.findIndex((n) => n.id === firstNodeId);
+    const endIdx = activePath.findIndex((n) => n.id === lastNodeId);
+    if (startIdx < 0 || endIdx < startIdx) return;
+
+    const turnNodes = activePath.slice(startIdx, endIdx + 1);
+    const originalTexts = turnNodes.map((n) => getActiveVariant(n).text);
+    const mountedAssets = assets.filter((a) => book.mountedAssetIds.includes(a.id));
+    const style = getEffectiveStyle(settings, book);
+
+    const composed = composeNarrativePrompt({
+      book,
+      chapterTitle: ch?.title,
+      activePath,
+      mountedAssets,
+      memories: activeMemories,
+      style,
+      settings,
+      task: {
+        type: 'rewrite_turn',
+        firstNodeId,
+        lastNodeId,
+        originalTexts,
+      },
+    });
+
+    activeStreamAbort?.abort();
+    const controller = new AbortController();
+    activeStreamAbort = controller;
+
+    set({
+      stream: {
+        active: true,
+        mode: 'rewrite',
+        targetNodeId: firstNodeId,
+        visibleText: '',
+        thinkingText: '',
+        inThinking: false,
+        error: null,
+        lastRetryPayload: { mode: 'rewrite', targetNodeId: firstNodeId },
+      },
+    });
+
+    let rawAcc = '';
+    let extraThinking = '';
+
+    try {
+      await streamTextCompletion({
+        api,
+        messages: composed.messages,
+        params: settings.params,
+        isAdult: settings.isAdult,
+        signal: controller.signal,
+        callbacks: {
+          onThinkingDelta: (td) => {
+            extraThinking += td;
+          },
+          onDelta: (delta) => {
+            rawAcc += delta;
+            const split = extractThinkingFromStream(rawAcc, settings.engine.foldCoT);
+            const cleaned = applyRegexRules(
+              stripImplicitTagsForDisplay(split.visible),
+              composed.outputRules,
+              'ai_output',
+              composed.macroCtx
+            );
+            set((s) => ({
+              stream: {
+                ...s.stream,
+                visibleText: cleaned,
+                thinkingText: [extraThinking, split.thinking].filter(Boolean).join('\n'),
+                inThinking: split.inThinking,
+              },
+            }));
+          },
+        },
+      });
+
+      const split = extractThinkingFromStream(rawAcc, settings.engine.foldCoT);
+      const { prose } = extractChoicesFromOutput(split.visible);
+      const regexed = applyRegexRules(
+        prose,
+        composed.outputRules,
+        'ai_output',
+        composed.macroCtx
+      );
+      const parsed = parseMultiParagraphOutput(regexed, mountedAssets);
+      if (!parsed.length) throw new Error('模型未返回有效重写内容');
+
+      const combinedThinking = [extraThinking, split.thinking].filter(Boolean).join('\n') || undefined;
+
+      if (turnNodes.length === 1 && parsed.length === 1) {
+        await repo.addVariant(firstNodeId, {
+          text: parsed[0].text,
+          speaker: parsed[0].speaker,
+          charId: parsed[0].charId,
+          mood: parsed[0].mood,
+          rawThinking: combinedThinking,
+          source: 'ai',
+        });
+      } else {
+        await repo.rewriteTurnAsSiblingBranch({
+          bookId: book.id,
+          chapterId: book.activeChapterId,
+          firstNodeId,
+          lastNodeId,
+          turnId: makeId('turn'),
+          paragraphs: parsed.map((p, idx) => ({
+            text: p.text,
+            speaker: p.speaker,
+            charId: p.charId,
+            mood: p.mood,
+            rawThinking: idx === 0 ? combinedThinking : undefined,
+            source: 'ai',
+          })),
+        });
+      }
+
+      await get().refreshActiveBookData();
+      set({ stream: INITIAL_STREAM });
+      get().showToast('已重新生成该段剧情');
+    } catch (err) {
+      if (controller.signal.aborted) {
+        set({ stream: INITIAL_STREAM });
+        get().showToast('已停止重写');
         return;
       }
       set((s) => ({
@@ -1273,8 +1555,10 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       const paragraphs = parseMultiParagraphOutput(regexed, mountedAssets);
       if (!paragraphs.length) throw new Error('模型未返回有效分支剧情');
 
+      const turnId = makeId('turn');
       const first = paragraphs[0];
       const forked = await repo.forkBranchAtNode(nodeId, {
+        turnId,
         text: first.text,
         speaker: first.speaker,
         charId: first.charId,
@@ -1289,6 +1573,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
         const next = await repo.appendNodeToChapter({
           bookId: book.id,
           chapterId: book.activeChapterId,
+          turnId,
           afterNodeId: tailId,
           text: p.text,
           speaker: p.speaker,

@@ -95,9 +95,51 @@ export function getNodeBranchMeta(nodes: StoryNode[], node: StoryNode): NodeBran
   };
 }
 
+export interface StoryTurnGroup {
+  key: string;
+  turnId?: string;
+  nodes: StoryNode[];
+  firstNode: StoryNode;
+  lastNode: StoryNode;
+  source: VariantSource;
+}
+
+/**
+ * Group contiguous active-path StoryNodes sharing the same `turnId` so Reader
+ * and Tavern can subtly separate different generation turns and attach
+ * per-turn actions (Rewrite / Advance / Rewind here).
+ */
+export function groupPathByTurn(activePath: StoryNode[]): StoryTurnGroup[] {
+  const groups: StoryTurnGroup[] = [];
+  for (const node of activePath) {
+    const v = getActiveVariant(node);
+    const prev = groups[groups.length - 1];
+    if (
+      prev &&
+      node.turnId &&
+      prev.turnId === node.turnId &&
+      prev.source === v.source
+    ) {
+      prev.nodes.push(node);
+      prev.lastNode = node;
+    } else {
+      groups.push({
+        key: node.turnId ? `${node.turnId}:${node.id}` : node.id,
+        turnId: node.turnId,
+        nodes: [node],
+        firstNode: node,
+        lastNode: node,
+        source: v.source,
+      });
+    }
+  }
+  return groups;
+}
+
 export function createNode(params: {
   bookId: string;
   chapterId: string;
+  turnId?: string;
   parentId: string | null;
   text: string;
   speaker?: string | null;
@@ -121,6 +163,7 @@ export function createNode(params: {
     id: makeId('node'),
     bookId: params.bookId,
     chapterId: params.chapterId,
+    turnId: params.turnId,
     parentId: params.parentId,
     activeChildId: null,
     variants: [variant],

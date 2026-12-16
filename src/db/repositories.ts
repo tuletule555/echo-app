@@ -36,7 +36,15 @@ export class EchoRepository {
      ------------------------------------------------------------------------ */
   async getSettings(): Promise<GlobalSettings> {
     const existing = await this.database.settings.get('singleton');
-    if (existing) return existing;
+    if (existing) {
+      const defaults = createDefaultGlobalSettings();
+      return {
+        ...defaults,
+        ...existing,
+        params: { ...defaults.params, ...(existing.params || {}) },
+        engine: { ...defaults.engine, ...(existing.engine || {}) },
+      };
+    }
     const defaults = createDefaultGlobalSettings();
     await this.database.settings.put(defaults);
     return defaults;
@@ -301,6 +309,7 @@ export class EchoRepository {
   async appendNodeToChapter(params: {
     bookId: string;
     chapterId: string;
+    turnId?: string;
     afterNodeId: string | null;
     text: string;
     speaker?: string | null;
@@ -315,6 +324,7 @@ export class EchoRepository {
     const node = createNode({
       bookId: params.bookId,
       chapterId: params.chapterId,
+      turnId: params.turnId,
       parentId: params.afterNodeId,
       text: params.text,
       speaker: params.speaker,
@@ -379,6 +389,7 @@ export class EchoRepository {
   async forkBranchAtNode(
     targetNodeId: string,
     input: {
+      turnId?: string;
       text: string;
       speaker?: string | null;
       charId?: string | null;
@@ -395,6 +406,138 @@ export class EchoRepository {
       afterNodeId: target.parentId,
       ...input,
     });
+  }
+
+  /**
+   * Rewrite an entire generated turn as a lossless sibling branch starting at
+   * `firstNode.parentId` while preserving downstream turns (`lastNode.activeChildId`).
+   */
+  async rewriteTurnAsSiblingBranch(params: {
+    bookId: string;
+    chapterId: string;
+    firstNodeId: string;
+    lastNodeId: string;
+    turnId: string;
+    paragraphs: Array<{
+      text: string;
+      speaker?: string | null;
+      charId?: string | null;
+      mood?: string;
+      rawThinking?: string;
+      source?: VariantSource;
+    }>;
+  }): Promise<void> {
+    const first = await this.database.storyNodes.get(params.firstNodeId);
+    const last = await this.database.storyNodes.get(params.lastNodeId);
+    const book = await this.database.books.get(params.bookId);
+    if (!first || !last || !book || !params.paragraphs.length) return;
+
+    const downstreamChildId = last.activeChildId;
+    const createdNodes: StoryNode[] = [];
+    let parentId: string | null = first.parentId;
+
+    for (const p of params.paragraphs) {
+      const n = createNode({
+        bookId: params.bookId,
+        chapterId: params.chapterId,
+        turnId: params.turnId,
+        parentId,
+        text: p.text,
+        speaker: p.speaker,
+        charId: p.charId,
+        mood: p.mood,
+        rawThinking: p.rawThinking,
+        source: p.source ?? 'ai',
+      });
+      if (createdNodes.length > 0) {
+        createdNodes[createdNodes.length - 1].activeChildId = n.id;
+      }
+      createdNodes.push(n);
+      parentId = n.id;
+    }
+
+    const newHead = createdNodes[0];
+    const newTail = createdNodes[createdNodes.length - 1];
+    newTail.activeChildId = downstreamChildId;
+
+    await this.database.transaction('rw', this.database.books, this.database.storyNodes, async () => {
+      await this.database.storyNodes.bulkPut(createdNodes);
+      if (first.parentId) {
+        await this.database.storyNodes.update(first.parentId, {
+          activeChildId: newHead.id,
+          updatedAt: Date.now(),
+        });
+      } else {
+        book.chapters = book.chapters.map((c) =>
+          c.id === params.chapterId ? { ...c, rootNodeId: newHead.id, updatedAt: Date.now() } : c
+        );
+      }
+      if (downstreamChildId) {
+        await this.database.storyNodes.update(downstreamChildId, {
+          parentId: newTail.id,
+          updatedAt: Date.now(),
+        });
+      }
+      book.updatedAt = Date.now();
+      await this.database.books.put(book);
+    });
+  }
+
+  /**
+   * Rewind the chapter cleanly to `targetNodeId`, removing all descendant nodes
+   * below `targetNodeId` so word counts, theater beats, and tavern history stay in sync.
+   */
+  async rewindToNode(bookId: string, chapterId: string, targetNodeId: string): Promise<void> {
+    const chNodes = await this.listChapterNodes(bookId, chapterId);
+    const toDelete = new Set<string>();
+    const childrenByParent = new Map<string, string[]>();
+
+    for (const n of chNodes) {
+      if (n.parentId) {
+        const arr = childrenByParent.get(n.parentId) ?? [];
+        arr.push(n.id);
+        childrenByParent.set(n.parentId, arr);
+      }
+    }
+
+    const queue = [...(childrenByParent.get(targetNodeId) ?? [])];
+    while (queue.length) {
+      const id = queue.shift()!;
+      if (toDelete.has(id)) continue;
+      toDelete.add(id);
+      for (const cid of childrenByParent.get(id) ?? []) {
+        queue.push(cid);
+      }
+    }
+
+    const blobIds: string[] = [];
+    for (const n of chNodes) {
+      if (!toDelete.has(n.id)) continue;
+      for (const v of n.variants) {
+        if (v.illustrationBlobId) blobIds.push(v.illustrationBlobId);
+      }
+    }
+
+    await this.database.transaction(
+      'rw',
+      [this.database.books, this.database.storyNodes, this.database.mediaBlobs],
+      async () => {
+        if (toDelete.size) {
+          await this.database.storyNodes.bulkDelete(Array.from(toDelete));
+        }
+        if (blobIds.length) {
+          await this.database.mediaBlobs.bulkDelete(blobIds);
+        }
+        await this.database.storyNodes.update(targetNodeId, {
+          activeChildId: null,
+          updatedAt: Date.now(),
+        });
+        await this.database.books.update(bookId, {
+          currentChoices: [],
+          updatedAt: Date.now(),
+        });
+      }
+    );
   }
 
   async updateNode(node: StoryNode): Promise<StoryNode> {
