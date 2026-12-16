@@ -56,6 +56,8 @@ export interface WritingStyle {
   desc: string;
   sample: string;
   prompt: string;
+  category?: 'general' | 'adult';
+  adultOnly?: boolean;
   builtin?: boolean;
 }
 
@@ -179,6 +181,10 @@ export interface Asset {
   bio: string;
   avatarBlobId?: string;
   avatarPresetId?: string;
+  /** For character cards: auto-extracted embedded worldbook asset ID */
+  embeddedWorldbookId?: string;
+  /** For worldbooks extracted from a character card: source character asset ID */
+  linkedCharId?: string;
   characterData?: CharacterCardData;
   worldbookData?: WorldbookData;
   presetData?: PresetData;
@@ -214,6 +220,8 @@ export interface Book {
   title: string;
   genre: string;
   worldview?: string;
+  /** Per-book adult creative toggle (only available when Global Settings isAdult is enabled) */
+  adultMode?: boolean;
   chapters: ChapterMeta[];
   activeChapterId: string;
   progress: number;

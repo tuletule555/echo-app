@@ -1,5 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { useEchoStore } from '@/store/useEchoStore';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  findEmbeddedWorldbooksForChar,
+  getCharEmbeddedLoreCount,
+  useEchoStore,
+} from '@/store/useEchoStore';
 import { getReadingThemeMeta, READING_THEMES } from '@/db/defaults';
 import { formatWordCount } from '@/core/narrative/storyTree';
 import { StyleGrid } from '@/components/StyleGrid';
@@ -23,11 +27,10 @@ type BookSubId =
   | null
   | 'model'
   | 'image-model'
-  | 'style'
+  | 'preset'
   | 'reading-theme'
   | 'mount-character'
   | 'mount-worldbook'
-  | 'mount-preset'
   | 'mount-rule'
   | 'memory'
   | 'export';
@@ -66,6 +69,15 @@ export const BookSettingsScreen: React.FC = () => {
     return () => setInSubTier(false);
   }, [sub, setInSubTier]);
 
+  const generalPresets = useMemo(
+    () => settings.styles.filter((s) => !s.adultOnly),
+    [settings.styles]
+  );
+  const adultPresets = useMemo(
+    () => (settings.isAdult ? settings.styles.filter((s) => Boolean(s.adultOnly)) : []),
+    [settings.styles, settings.isAdult]
+  );
+
   const book = books.find((b) => b.id === activeBookId);
   if (!book) return null;
 
@@ -94,18 +106,42 @@ export const BookSettingsScreen: React.FC = () => {
   const countMounted = (type: AssetType) =>
     assets.filter((a) => a.type === type && book.mountedAssetIds.includes(a.id)).length;
 
+  const mountedPresetCount = countMounted('preset');
+  const presetSummary = `${activeStyle?.name || '电影白描'}${mountedPresetCount > 0 ? ` + ${mountedPresetCount} 套导入` : ''}`;
+
   const toggleMount = async (assetId: string, type: AssetType) => {
     const exists = book.mountedAssetIds.includes(assetId);
-    const nextMounted = exists
+    let nextMounted = exists
       ? book.mountedAssetIds.filter((id) => id !== assetId)
       : [...book.mountedAssetIds, assetId];
+
+    let linkedWbNames: string[] = [];
+    if (type === 'character' && !exists) {
+      // Auto-enable any embedded worldbook belonging to this character!
+      const charAsset = assets.find((a) => a.id === assetId);
+      if (charAsset) {
+        const linked = findEmbeddedWorldbooksForChar(charAsset, assets);
+        for (const wb of linked) {
+          if (!nextMounted.includes(wb.id)) {
+            nextMounted = [...nextMounted, wb.id];
+            linkedWbNames.push(wb.name);
+          }
+        }
+      }
+    }
+
     const nextPresent =
       type === 'character'
         ? exists
           ? book.presentCharIds.filter((id) => id !== assetId)
           : Array.from(new Set([...book.presentCharIds, assetId]))
         : book.presentCharIds;
+
     await updateBook({ ...book, mountedAssetIds: nextMounted, presentCharIds: nextPresent });
+
+    if (linkedWbNames.length > 0) {
+      showToast(`已同步开启内嵌世界书：${linkedWbNames[0]}`);
+    }
   };
 
   const openSub = (target: BookSubId) => {
@@ -143,17 +179,17 @@ export const BookSettingsScreen: React.FC = () => {
   const subTitleMap: Record<Exclude<BookSubId, null>, string> = {
     model: '驱动模型',
     'image-model': '生图模型',
-    style: '小说文风',
+    preset: '写作预设',
     'reading-theme': '阅读页面主题',
     'mount-character': '角色卡',
     'mount-worldbook': '世界书',
-    'mount-preset': '写作预设',
     'mount-rule': '叙事规则 / 正则',
-    memory: '故事记忆与酒馆',
+    memory: '故事记忆与选项',
     export: '导出本书',
   };
 
   const activeMemCount = activeMemories.filter((m) => m.active).length;
+  const importedPresets = assets.filter((a) => a.type === 'preset');
 
   return (
     <section className="tier-screen">
@@ -199,17 +235,46 @@ export const BookSettingsScreen: React.FC = () => {
             <div className="glass-card" style={{ overflow: 'hidden' }}>
               {row(<IconApi />, '驱动模型', activeTextApi ? activeTextApi.name : '未配置', 'model')}
               {row(<IconImage />, '生图模型', activeImgApi ? activeImgApi.name : '未配置', 'image-model')}
-              {row(<IconStyle />, '小说文风', activeStyle?.name || '克制白描', 'style')}
+              {row(<IconStyle />, '写作预设', presetSummary, 'preset')}
               {row(<IconBook />, '阅读页面主题', rdMeta.name, 'reading-theme')}
             </div>
           </div>
+
+          {settings.isAdult && (
+            <div
+              className="glass-card"
+              style={{
+                padding: '13px 15px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 13.5, fontWeight: 600 }}>本书开启成人向描写 (18+)</div>
+                <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 2 }}>
+                  {book.adultMode !== false
+                    ? '已开启：允许本书展开成人向感官与亲密剧情'
+                    : '已关闭：本书保持克制全年龄尺度'}
+                </div>
+              </div>
+              <div
+                onClick={async () => {
+                  const nextAdult = !(book.adultMode !== false);
+                  await updateBook({ ...book, adultMode: nextAdult });
+                  showToast(nextAdult ? '已开启本书成人向模式' : '已关闭本书成人向模式');
+                }}
+                className={`switch ${book.adultMode !== false ? 'active' : ''}`}
+              />
+            </div>
+          )}
 
           <div>
             <div className="set-group-title">本书挂载资产</div>
             <div className="glass-card" style={{ overflow: 'hidden' }}>
               {row(<IconPersona />, '角色卡', `${countMounted('character')} 个已挂载`, 'mount-character')}
               {row(<IconWorld />, '世界书', `${countMounted('worldbook')} 本已挂载`, 'mount-worldbook')}
-              {row(<IconStyle />, '写作预设', `${countMounted('preset')} 套已挂载`, 'mount-preset')}
               {row(<IconRule />, '叙事规则 / 正则', `${countMounted('rule')} 条已挂载`, 'mount-rule')}
             </div>
           </div>
@@ -217,7 +282,7 @@ export const BookSettingsScreen: React.FC = () => {
           <div>
             <div className="set-group-title">记忆与导出</div>
             <div className="glass-card" style={{ overflow: 'hidden' }}>
-              {row(<IconMemory />, '故事记忆与酒馆', `${activeMemCount} 条记忆 · 兼容已开`, 'memory')}
+              {row(<IconMemory />, '故事记忆与选项', `${activeMemCount} 条记忆`, 'memory')}
               {row(<IconExport />, '导出本书', 'TXT / MD / JSON / ZIP', 'export')}
             </div>
           </div>
@@ -254,7 +319,7 @@ export const BookSettingsScreen: React.FC = () => {
             {sub ? subTitleMap[sub] : ''}
           </span>
           <div style={{ minWidth: 68, textAlign: 'right' }}>
-            {sub?.startsWith('mount-') && (
+            {(sub?.startsWith('mount-') || sub === 'preset') && (
               <button
                 onClick={() => setImportSheetOpen(true)}
                 style={{ fontSize: 12, fontWeight: 600, color: 'var(--accent)' }}
@@ -394,17 +459,74 @@ export const BookSettingsScreen: React.FC = () => {
             </>
           )}
 
-          {sub === 'style' && (
-            <StyleGrid
-              styles={settings.styles}
-              activeId={book.styleId}
-              onSelect={async (id) => {
-                await updateBook({ ...book, styleId: id });
-                setSub(null);
-                const found = settings.styles.find((s) => s.id === id);
-                showToast(`本书文风：${found?.name ?? ''}`);
-              }}
-            />
+          {/* Unified Writing Presets (Built-in detailed presets + Imported JSON presets) */}
+          {sub === 'preset' && (
+            <>
+              {importedPresets.length > 0 && (
+                <div>
+                  <div className="set-group-title">已导入 / 自定义写作预设（可叠加）</div>
+                  <div className="glass-card" style={{ overflow: 'hidden' }}>
+                    {importedPresets.map((a) => {
+                      const on = book.mountedAssetIds.includes(a.id);
+                      return (
+                        <div key={a.id} className="set-row" style={{ cursor: 'default' }}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ink)' }}>
+                              {a.name}
+                            </div>
+                            <div
+                              className="clamp-2"
+                              style={{
+                                fontSize: 11,
+                                color: 'var(--ink-muted)',
+                                marginTop: 2,
+                                lineHeight: 1.45,
+                              }}
+                            >
+                              {a.tag} · {a.bio}
+                            </div>
+                          </div>
+                          <div
+                            onClick={() => toggleMount(a.id, 'preset')}
+                            className={`switch ${on ? 'active' : ''}`}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <div className="set-group-title">内置精细写作预设</div>
+                <StyleGrid
+                  styles={generalPresets}
+                  activeId={book.styleId}
+                  onSelect={async (id) => {
+                    await updateBook({ ...book, styleId: id });
+                    const found = settings.styles.find((s) => s.id === id);
+                    showToast(`本书写作预设：${found?.name ?? ''}`);
+                  }}
+                />
+              </div>
+
+              {settings.isAdult && adultPresets.length > 0 && (
+                <div>
+                  <div className="set-group-title" style={{ color: 'var(--accent)' }}>
+                    成人向写作预设 (18+)
+                  </div>
+                  <StyleGrid
+                    styles={adultPresets}
+                    activeId={book.styleId}
+                    onSelect={async (id) => {
+                      await updateBook({ ...book, styleId: id, adultMode: true });
+                      const found = settings.styles.find((s) => s.id === id);
+                      showToast(`本书写作预设：${found?.name ?? ''}`);
+                    }}
+                  />
+                </div>
+              )}
+            </>
           )}
 
           {sub === 'reading-theme' && (
@@ -505,12 +627,19 @@ export const BookSettingsScreen: React.FC = () => {
               <div className="glass-card" style={{ overflow: 'hidden' }}>
                 {list.map((a) => {
                   const on = book.mountedAssetIds.includes(a.id);
+                  const loreCount =
+                    a.type === 'character' ? getCharEmbeddedLoreCount(a, assets) : 0;
                   return (
                     <div key={a.id} className="set-row" style={{ cursor: 'default' }}>
                       {a.type === 'character' && <AvatarCircle asset={a} size={32} />}
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ink)' }}>
-                          {a.name}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ink)' }}>
+                            {a.name}
+                          </span>
+                          {loreCount > 0 && (
+                            <span className="badge-default">含世界书 · {loreCount} 词条</span>
+                          )}
                         </div>
                         <div
                           className="clamp-2"

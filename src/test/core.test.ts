@@ -23,7 +23,12 @@ import {
   stripImplicitTagsForDisplay,
 } from '@/core/narrative/theaterParser';
 import { composeNarrativePrompt } from '@/core/narrative/contextComposer';
-import { createDefaultGlobalSettings } from '@/db/defaults';
+import {
+  createDefaultGlobalSettings,
+  DEFAULT_STYLES,
+  WIZARD_GENRES,
+} from '@/db/defaults';
+import { findEmbeddedWorldbooksForChar } from '@/store/useEchoStore';
 import { resolveTextProtocol, streamTextCompletion } from '@/core/api/textGateway';
 import { buildIllustrationPrompt, generateIllustration } from '@/core/api/imageGateway';
 import type { Asset, LorebookEntry, WorldbookData } from '@/types/models';
@@ -461,7 +466,7 @@ describe('Context Composer, Implicit Theater Parser & API Gateways', () => {
 
     const sys = composed.messages[0].content;
     const usr = composed.messages[1].content;
-    expect(sys).toContain('克制白描');
+    expect(sys).toContain('电影白描');
     expect(sys).toContain('成年模式（18+）');
     expect(sys).toContain('茶水已凉');
     expect(usr).toContain('保持冷雨夜悬疑张力');
@@ -682,5 +687,121 @@ describe('Context Composer, Implicit Theater Parser & API Gateways', () => {
     expect(all.some((n) => n.id === n4.node.id)).toBe(false);
     await db.delete();
   });
+
+  it('14. 18+ genre/preset gating, per-book adultMode, and embedded character worldbook linking & dedup', () => {
+    // 1. Verify adult genres (ABO/BL/GL/人兽/男生子/双性) & adult presets are strictly marked adultOnly
+    const adultGenreNames = WIZARD_GENRES.filter((g) => g.adultOnly).map((g) => g.name);
+    expect(adultGenreNames).toEqual(
+      expect.arrayContaining(['ABO', 'BL / 耽美', 'GL / 百合', '人兽 / 兽人', '男生子', '双性'])
+    );
+    const generalGenreNames = WIZARD_GENRES.filter((g) => !g.adultOnly).map((g) => g.name);
+    expect(generalGenreNames).not.toContain('ABO');
+    expect(generalGenreNames.length).toBeGreaterThanOrEqual(16);
+
+    const adultPresetCount = DEFAULT_STYLES.filter((s) => s.adultOnly).length;
+    const generalPresetCount = DEFAULT_STYLES.filter((s) => !s.adultOnly).length;
+    expect(adultPresetCount).toBeGreaterThanOrEqual(6);
+    expect(generalPresetCount).toBeGreaterThanOrEqual(12);
+
+    // 2. Verify bidirectional character <-> embedded worldbook linking & deduplication in prompt composer
+    const wbAsset: Asset = {
+      id: 'wb-linked-1',
+      type: 'worldbook',
+      name: '白狐 · 内嵌世界书',
+      tag: '世界书 · 1 词条',
+      bio: '自动提取',
+      linkedCharId: 'char-linked-1',
+      worldbookData: {
+        scanDepth: 4,
+        tokenBudget: 1200,
+        recursiveScanning: true,
+        entries: [
+          {
+            id: 'e-fox',
+            keys: ['银狐'],
+            secondaryKeys: [],
+            content: '白狐一族在月圆之夜会显出九尾。',
+            enabled: true,
+            constant: true,
+            selective: false,
+            selectiveLogic: 'AND_ANY',
+            useRegex: false,
+            caseSensitive: false,
+            order: 100,
+            position: 'before_char',
+            depth: 4,
+            probability: 100,
+            preventRecursion: false,
+            excludeRecursion: false,
+          },
+        ],
+      },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    const charAsset: Asset = {
+      id: 'char-linked-1',
+      type: 'character',
+      name: '白狐',
+      tag: '角色卡 · v3 PNG',
+      bio: '山中狐妖',
+      embeddedWorldbookId: wbAsset.id,
+      characterData: {
+        spec: 'chara_card_v3',
+        description: '白狐化身青年。',
+        personality: '慵懒狡黠',
+        scenario: '',
+        first_mes: '',
+        mes_example: '',
+        system_prompt: '',
+        post_history_instructions: '',
+        creator_notes: '',
+        character_book: wbAsset.worldbookData,
+      },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    const foundWbs = findEmbeddedWorldbooksForChar(charAsset, [charAsset, wbAsset]);
+    expect(foundWbs.map((w) => w.id)).toEqual(['wb-linked-1']);
+
+    // When both charAsset AND wbAsset are mounted, the entry must only appear ONCE in system prompt
+    const settings = createDefaultGlobalSettings();
+    settings.isAdult = true;
+    const composedSafeBook = composeNarrativePrompt({
+      book: {
+        id: 'b-safe',
+        title: '清风录',
+        genre: '古风悬疑',
+        adultMode: false,
+        chapters: [{ id: 'ch1', title: '第一章', index: 1, rootNodeId: null, createdAt: 1, updatedAt: 1 }],
+        activeChapterId: 'ch1',
+        progress: 0,
+        apiId: null,
+        imageApiId: null,
+        styleId: 'st-cinematic',
+        readingTheme: 'follow',
+        presentCharIds: [charAsset.id],
+        mountedAssetIds: [charAsset.id, wbAsset.id],
+        authorsNote: { text: '', depth: 4, enabled: false },
+        tavernCompat: { recursiveLore: true, charNote: true, macros: true, syncChatMemory: true },
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      activePath: [],
+      mountedAssets: [charAsset, wbAsset],
+      memories: [],
+      style: settings.styles[0],
+      settings,
+      task: { type: 'continue' },
+    });
+
+    const sysSafe = composedSafeBook.messages[0].content;
+    // Per-book adultMode=false must keep safe boundary even when global isAdult=true
+    expect(sysSafe).toContain('保持健康克制的出版物尺度');
+    expect(sysSafe.split('白狐一族在月圆之夜会显出九尾。').length - 1).toBe(1);
+  });
 });
+
 

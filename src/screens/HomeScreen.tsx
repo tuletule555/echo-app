@@ -37,7 +37,7 @@ export const HomeScreen: React.FC = () => {
     books.length > 1 && focusIdx >= 0 ? books[(focusIdx + 1) % books.length] : null;
 
   const getStyleName = (id: string) =>
-    settings.styles.find((s) => s.id === id)?.name ?? settings.styles[0]?.name ?? '克制白描';
+    settings.styles.find((s) => s.id === id)?.name ?? settings.styles[0]?.name ?? '电影白描';
 
   const findAsset = (id: string) => assets.find((a) => a.id === id) ?? null;
 

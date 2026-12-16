@@ -14,7 +14,6 @@ import {
 import { fetchAvailableTextModels, pingTextApi } from '@/core/api/textGateway';
 import { pingImageApi } from '@/core/api/imageGateway';
 import { formatWordCount, makeId } from '@/core/narrative/storyTree';
-import { StyleGrid } from '@/components/StyleGrid';
 import { BottomSheet } from '@/components/BottomSheet';
 import { GlassSelect, SearchableModelSelect } from '@/components/GlassSelect';
 import type { GlassSelectOption } from '@/components/GlassSelect';
@@ -92,15 +91,6 @@ export const GlobalSettingsScreen: React.FC = () => {
     setInSubTier(Boolean(sub));
     return () => setInSubTier(false);
   }, [sub, setInSubTier]);
-
-  // Basic style prompt editor
-  const curStyle =
-    settings.styles.find((s) => s.id === settings.defaultStyleId) ?? settings.styles[0];
-  const [stylePromptDraft, setStylePromptDraft] = useState(curStyle?.prompt ?? '');
-
-  useEffect(() => {
-    setStylePromptDraft(curStyle?.prompt ?? '');
-  }, [curStyle?.id, curStyle?.prompt]);
 
   // Persona editor
   const [editingPersona, setEditingPersona] = useState<UserPersona | null>(null);
@@ -430,7 +420,7 @@ export const GlobalSettingsScreen: React.FC = () => {
               {row(
                 <IconBasic />,
                 '基础设置',
-                `${curStyle?.name || '克制白描'} · ${settings.isAdult ? '18+' : '未成年保护'}`,
+                `${settings.isAdult ? '18+ 已解锁' : '未成年保护'} · 温度 ${settings.params.temp}`,
                 'basic'
               )}
               {row(<IconPersona />, '用户人设 (Personas)', activePersona?.name || '未设置', 'persona')}
@@ -713,94 +703,6 @@ export const GlobalSettingsScreen: React.FC = () => {
           {sub === 'basic' && (
             <>
               <div className="set-group-title" style={{ paddingBottom: 0 }}>
-                默认小说文风
-              </div>
-              <StyleGrid
-                styles={settings.styles}
-                activeId={settings.defaultStyleId}
-                onSelect={async (id) => {
-                  await updateSettings((s) => ({ ...s, defaultStyleId: id }));
-                  const found = settings.styles.find((x) => x.id === id);
-                  showToast(`默认文风：${found?.name ?? ''}`);
-                }}
-              />
-              {curStyle && (
-                <div
-                  className="glass-card"
-                  style={{
-                    padding: '14px 15px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 9,
-                  }}
-                >
-                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                    例句预览 · {curStyle.name}
-                  </div>
-                  <div
-                    className="serif"
-                    style={{
-                      fontSize: 13,
-                      lineHeight: 1.75,
-                      padding: '9px 11px',
-                      borderRadius: 12,
-                      background: 'var(--field-bg)',
-                    }}
-                  >
-                    「{curStyle.sample}」
-                  </div>
-                  <textarea
-                    className="field"
-                    rows={3}
-                    value={stylePromptDraft}
-                    onChange={(e) => setStylePromptDraft(e.target.value)}
-                  />
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button
-                      onClick={async () => {
-                        await updateSettings((s) => ({
-                          ...s,
-                          styles: s.styles.map((st) =>
-                            st.id === curStyle.id ? { ...st, prompt: stylePromptDraft.trim() } : st
-                          ),
-                        }));
-                        showToast('已保存文风提示词');
-                      }}
-                      className="btn-primary tactile"
-                      style={{ flex: 1, height: 36, fontSize: 12 }}
-                    >
-                      保存提示词
-                    </button>
-                    <button
-                      onClick={async () => {
-                        const nid = makeId('st');
-                        await updateSettings((s) => ({
-                          ...s,
-                          defaultStyleId: nid,
-                          styles: [
-                            ...s.styles,
-                            {
-                              id: nid,
-                              name: `${curStyle.name} · 自定义`,
-                              desc: curStyle.desc,
-                              sample: curStyle.sample,
-                              prompt: stylePromptDraft.trim() || curStyle.prompt,
-                              builtin: false,
-                            },
-                          ],
-                        }));
-                        showToast('已另存为新文风预设');
-                      }}
-                      className="btn-glass tactile"
-                      style={{ flex: 1, height: 36, fontSize: 12 }}
-                    >
-                      另存为新预设
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div className="set-group-title" style={{ paddingTop: 4, paddingBottom: 0 }}>
                 成年内容模式 (18+)
               </div>
               <div
@@ -815,7 +717,7 @@ export const GlobalSettingsScreen: React.FC = () => {
               >
                 <div style={{ flex: 1 }}>
                   <div style={{ fontSize: 13.5, fontWeight: 600 }}>
-                    我已满 18 周岁，允许解锁成人向/开车剧情
+                    我已满 18 周岁，允许解锁成人向/复杂题材
                   </div>
                   <div
                     style={{
@@ -826,8 +728,8 @@ export const GlobalSettingsScreen: React.FC = () => {
                     }}
                   >
                     {settings.isAdult
-                      ? '成年模式已开启：允许亲密描写与无限制剧情展开'
-                      : '未成年保护已开启，将自动过滤亲密与限制级内容'}
+                      ? '成年模式已开启：已解锁 ABO / BL / GL / 人兽 / 双性等复杂题材、成人向写作预设与单书成人向开关'
+                      : '未成年保护已开启：隐藏复杂成人向题材与成人向写作预设，自动过滤亲密与限制级内容'}
                   </div>
                 </div>
                 <div

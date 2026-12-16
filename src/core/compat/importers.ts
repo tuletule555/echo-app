@@ -405,6 +405,7 @@ export async function importLocalFile(file: File): Promise<ImportResult> {
       };
     }
 
+    const charId = makeId('c');
     let embeddedWorldbook: Asset | undefined;
     if (decoded.characterData.character_book?.entries.length) {
       const wb = decoded.characterData.character_book;
@@ -414,6 +415,7 @@ export async function importLocalFile(file: File): Promise<ImportResult> {
         name: `${decoded.name} · 内嵌世界书`,
         tag: `世界书 · ${wb.entries.length} 词条`,
         bio: `随角色卡「${decoded.name}」自动提取的 ${wb.entries.length} 条世界书词条。`,
+        linkedCharId: charId,
         worldbookData: wb,
         createdAt: now + 1,
         updatedAt: now + 1,
@@ -423,11 +425,12 @@ export async function importLocalFile(file: File): Promise<ImportResult> {
     return {
       kind: 'character',
       asset: {
-        id: makeId('c'),
+        id: charId,
         type: 'character',
         name: decoded.name,
         tag: decoded.spec === 'ccv3' ? '角色卡 · v3 PNG' : '角色卡 · v2 PNG',
         bio: decoded.bio,
+        embeddedWorldbookId: embeddedWorldbook?.id,
         characterData: decoded.characterData,
         createdAt: now,
         updatedAt: now,
@@ -503,6 +506,7 @@ export async function importLocalFile(file: File): Promise<ImportResult> {
         ('description' in obj && 'personality' in obj)
       ) {
         const norm = normalizeCharacterPayload(obj, baseName);
+        const charId = makeId('c');
         let embeddedWorldbook: Asset | undefined;
         if (norm.characterData.character_book?.entries.length) {
           const wb = norm.characterData.character_book;
@@ -512,6 +516,7 @@ export async function importLocalFile(file: File): Promise<ImportResult> {
             name: `${norm.name} · 内嵌世界书`,
             tag: `世界书 · ${wb.entries.length} 词条`,
             bio: `随角色 JSON 自动提取的 ${wb.entries.length} 条词条。`,
+            linkedCharId: charId,
             worldbookData: wb,
             createdAt: now + 1,
             updatedAt: now + 1,
@@ -520,11 +525,12 @@ export async function importLocalFile(file: File): Promise<ImportResult> {
         return {
           kind: 'character',
           asset: {
-            id: makeId('c'),
+            id: charId,
             type: 'character',
             name: norm.name,
             tag: norm.characterData.spec === 'chara_card_v3' ? '角色卡 · v3 JSON' : '角色卡 · JSON',
             bio: norm.bio,
+            embeddedWorldbookId: embeddedWorldbook?.id,
             characterData: norm.characterData,
             createdAt: now,
             updatedAt: now,

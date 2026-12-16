@@ -122,7 +122,7 @@ export const ReaderScreen: React.FC = () => {
   const styleName =
     settings.styles.find((s) => s.id === book.styleId)?.name ??
     settings.styles[0]?.name ??
-    '克制白描';
+    '电影白描';
 
   const selectedNode = selectedNodeId
     ? activePath.find((n) => n.id === selectedNodeId) ?? null

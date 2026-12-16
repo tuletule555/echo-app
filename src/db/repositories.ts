@@ -3,7 +3,7 @@ import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { db, type EchoDatabase } from './schema';
-import { createDefaultGlobalSettings } from './defaults';
+import { createDefaultGlobalSettings, mergeBuiltinStyles } from './defaults';
 import {
   addVariantToNode,
   countBranchesInNodes,
@@ -43,6 +43,7 @@ export class EchoRepository {
         ...existing,
         params: { ...defaults.params, ...(existing.params || {}) },
         engine: { ...defaults.engine, ...(existing.engine || {}) },
+        styles: mergeBuiltinStyles(existing.styles),
       };
     }
     const defaults = createDefaultGlobalSettings();
@@ -144,6 +145,7 @@ export class EchoRepository {
     title: string;
     genre: string;
     worldview?: string;
+    adultMode?: boolean;
     chapterTitle?: string;
     apiId: string | null;
     imageApiId: string | null;
@@ -213,6 +215,7 @@ export class EchoRepository {
       title: params.title,
       genre: params.genre,
       worldview: params.worldview,
+      adultMode: params.adultMode ?? false,
       chapters,
       activeChapterId: chapters[0].id,
       progress: 5,

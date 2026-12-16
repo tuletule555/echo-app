@@ -12,6 +12,7 @@ export const StyleGrid: React.FC<{
       return (
         <button
           key={st.id}
+          type="button"
           onClick={() => onSelect(st.id)}
           className={`style-card tactile ${on ? 'active' : ''}`}
         >
@@ -25,7 +26,7 @@ export const StyleGrid: React.FC<{
           >
             <span
               style={{
-                fontSize: 13.5,
+                fontSize: 13,
                 fontWeight: 600,
                 color: 'var(--ink)',
                 whiteSpace: 'nowrap',
@@ -36,14 +37,14 @@ export const StyleGrid: React.FC<{
               {st.name}
             </span>
             {on && (
-              <span style={{ fontSize: 11.5, color: 'var(--accent)', fontWeight: 600 }}>
+              <span style={{ fontSize: 11.5, color: 'var(--accent)', fontWeight: 600, flexShrink: 0 }}>
                 ✓
               </span>
             )}
           </div>
           <div
             className="clamp-2"
-            style={{ fontSize: 11.5, lineHeight: 1.48, color: 'var(--ink-muted)' }}
+            style={{ fontSize: 11, lineHeight: 1.48, color: 'var(--ink-muted)' }}
           >
             {st.desc}
           </div>

@@ -110,9 +110,13 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
           .map((c) => `- ${c.name}：${c.characterData?.description || c.bio}`)
           .join('\n')
       : '无指定角色，请自然引入主角视角。';
+    const openingAdult = Boolean(settings.isAdult && (book ? book.adultMode !== false : task.style.adultOnly));
     const sys = [
       '你是出版级中文交互小说编剧，请为即将开启的新故事构思 3 个风格迥异、充满画面感与悬念钩子的开篇段落。',
-      `文风要求（${task.style.name}）：${task.style.prompt}`,
+      `写作预设（${task.style.name}）：${task.style.prompt}`,
+      openingAdult
+        ? '内容边界：用户已开启成年模式（18+），允许贴合题材设定的成人向张力、禁忌关系与细腻感官描写。'
+        : '',
       settings.engine.antiSlop ? ANTI_SLOP_DIRECTIVE : '',
       '输出格式：严格输出一个 JSON 字符串数组，包含 3 段约 120–180 字的开篇正文，不要输出任何额外解释或 Markdown 代码块以外的文字。',
     ]
@@ -152,12 +156,21 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
   const loreBudget = Math.floor(totalBudget * 0.15);
   const memBudget = Math.floor(totalBudget * 0.12);
 
-  // Collect worldbooks (mounted + embedded character_books)
+  // Collect worldbooks (mounted worldbook assets + embedded character_books, deduplicated so auto-linked books don't inject twice)
+  const mountedWorldbookIds = new Set(worldbookAssets.map((w) => w.id));
+  const mountedLinkedCharIds = new Set(
+    worldbookAssets.map((w) => w.linkedCharId).filter((id): id is string => Boolean(id))
+  );
   const worldbooks = [
     ...worldbookAssets
       .map((w) => w.worldbookData)
       .filter((w): w is NonNullable<typeof w> => Boolean(w)),
     ...charAssets
+      .filter(
+        (c) =>
+          !(c.embeddedWorldbookId && mountedWorldbookIds.has(c.embeddedWorldbookId)) &&
+          !mountedLinkedCharIds.has(c.id)
+      )
       .map((c) => c.characterData?.character_book)
       .filter((w): w is NonNullable<typeof w> => Boolean(w && w.entries.length > 0)),
   ];
@@ -181,6 +194,9 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
     tokenBudget: loreBudget,
   });
 
+  // Effective 18+ state: requires Global Settings isAdult AND book.adultMode (defaults to true for legacy books when global isAdult is ON)
+  const effectiveAdult = Boolean(settings.isAdult && (book ? book.adultMode !== false : true));
+
   // Layer 1: System Core & Implicit Output Protocol & 18+ Boundary
   const presentNames = charAssets.map((c) => c.name);
   const protocolBlock =
@@ -192,22 +208,23 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
           ? '你是交互小说剧情策划。请根据下方最新剧情走向，构思 3 个风格不同、具体可执行的下一步剧情推进选项（每个选项 10–26 字，不要解释、不要寒暄）。严格按格式输出：[[choices]]选项一|选项二|选项三[[/choices]]'
           : [
               '你是「回声 · Echo」的出版级交互小说主笔。请以干净、克制的出版小说正文形式推进故事，不输出任何元评论、标题或“好的/接下来”等助手口吻。',
+              book?.genre ? `题材与设定标签：${book.genre}` : '',
               presentNames.length
                 ? `剧场隐式结构协议：若某段为明确的角色台词对白，请在段首加上 [[speaker:角色名]]（例如 [[speaker:${presentNames[0]}]]「台词」）；纯旁白与动作描写段落无需任何标签。在场角色：${presentNames.join('、')}。`
                 : '纯旁白段落直接输出正文；明确角色对白可在段首标注 [[speaker:角色名]]。',
               task.type === 'continue' && settings.engine.autoChoices
                 ? '剧情选项协议：在正文全部结束后，另起一行严格输出 3 个简短具体的后续剧情推进选项（每项 10–24 字，用 | 分隔），格式：[[choices]]选项一|选项二|选项三[[/choices]]。正文中不要出现选项菜单。'
                 : '',
-              settings.isAdult
-                ? '内容边界：用户已确认成年模式（18+），在符合故事美学与角色逻辑的前提下，允许细腻的亲密情感与成熟成人向张力描写。'
+              effectiveAdult
+                ? '内容边界：用户已确认成年模式（18+）且本书已开启成人向，在符合题材设定与角色逻辑的前提下，允许细腻的亲密情感、感官描写与成熟成人向张力展开。'
                 : '内容边界：保持健康克制的出版物尺度，避免露骨色情与极端暴力描写。',
             ]
               .filter(Boolean)
               .join('\n');
 
-  // Layer 2: Book Writing Style + Anti-Slop
+  // Layer 2: Active Built-in Writing Preset + Anti-Slop
   const styleBlock = [
-    `【小说文风：${style.name}】${style.prompt}`,
+    `【写作预设：${style.name}】${style.prompt}`,
     settings.engine.antiSlop ? ANTI_SLOP_DIRECTIVE : '',
   ]
     .filter(Boolean)

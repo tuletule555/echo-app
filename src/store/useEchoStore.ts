@@ -3,7 +3,6 @@ import { Capacitor } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { repo, saveOrShareFile } from '@/db/repositories';
 import {
-  buildDemoAsset,
   createDefaultGlobalSettings,
   getThemeMeta,
 } from '@/db/defaults';
@@ -136,7 +135,9 @@ interface EchoStore {
     genre: string;
     worldview?: string;
     charIds: string[];
+    presetAssetIds?: string[];
     styleId: string;
+    adultMode?: boolean;
     apiId: string | null;
     opening: string;
   }) => Promise<Book>;
@@ -144,7 +145,6 @@ interface EchoStore {
   saveAsset: (asset: Asset) => Promise<Asset>;
   deleteAsset: (assetId: string) => Promise<void>;
   importFromFile: (file: File) => Promise<void>;
-  importDemo: (kind: 'bundle' | 'character' | 'worldbook' | 'preset' | 'rule' | 'novel') => Promise<void>;
 
   addMemory: (text: string, source?: MemoryEntry['source']) => Promise<void>;
   toggleMemory: (id: string) => Promise<void>;
@@ -465,27 +465,46 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
   },
 
   createBookFromWizard: async (params) => {
-    const { settings } = get();
+    const { settings, assets } = get();
     const opening =
       params.opening.trim() ||
       `薄雾渐起，属于《${params.title}》的第一页在安静的灯光下缓缓展开。`;
+
+    // Automatically collect & mount embedded worldbooks belonging to any selected characters
+    const autoWorldbookIds: string[] = [];
+    for (const cid of params.charIds) {
+      const charAsset = assets.find((a) => a.id === cid);
+      if (!charAsset) continue;
+      for (const wb of findEmbeddedWorldbooksForChar(charAsset, assets)) {
+        autoWorldbookIds.push(wb.id);
+      }
+    }
+
+    const mountedAssetIds = Array.from(
+      new Set([...params.charIds, ...autoWorldbookIds, ...(params.presetAssetIds ?? [])])
+    );
 
     const { book } = await repo.createBookWithInitialParagraphs({
       title: params.title,
       genre: params.genre,
       worldview: params.worldview,
+      adultMode: Boolean(settings.isAdult && params.adultMode),
       chapterTitle: '第一章 · 序幕',
       apiId: params.apiId ?? settings.defaultTextApiId,
       imageApiId: settings.defaultImageApiId,
       styleId: params.styleId,
       presentCharIds: params.charIds,
-      mountedAssetIds: params.charIds,
+      mountedAssetIds,
       paragraphs: [{ text: opening, source: 'user' }],
     });
 
     await get().refreshActiveBookData();
     await get().openBook(book.id, false);
-    get().showToast(`已开启《${book.title}》`);
+    get().showToast(
+      autoWorldbookIds.length > 0
+        ? `已开启《${book.title}》，并自动启用 ${autoWorldbookIds.length} 本角色内嵌世界书`
+        : `已开启《${book.title}》`
+    );
     return book;
   },
 
@@ -566,158 +585,6 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       set({ focusBookId: book.id, importSheetOpen: false });
       get().showToast(`已导入小说《${book.title}》（${res.chapters.length} 章）`);
     }
-  },
-
-  importDemo: async (kind) => {
-    const { settings } = get();
-    if (kind === 'bundle') {
-      const now = Date.now();
-      const c1: Asset = {
-        ...buildDemoAsset('character'),
-        id: `c-shenyan-${now}`,
-      };
-      const c2: Asset = {
-        id: `c-lu-${now}`,
-        type: 'character',
-        name: '陆青盏',
-        tag: '角色卡 · v3 示例',
-        bio: '无名驿年轻掌柜，眉眼温润、袖沾松烟墨，账本里藏着不该存在的名字。',
-        avatarPresetId: 'c-lu',
-        characterData: {
-          spec: 'chara_card_v3',
-          description: '无名驿掌柜，年约二十五六，温润从容，袖口常沾松烟墨香。',
-          personality: '待客周到却话里藏锋，极善借寒暄试探来客虚实。',
-          scenario: '雨夜无名驿大堂，点着一盏昏黄羊角灯。',
-          first_mes: '客官还没歇下？夜深露重，我刚温了一壶陈年老白茶，不妨过来烤烤火。',
-          mes_example: '',
-          system_prompt: '',
-          post_history_instructions: '',
-          creator_notes: '不要过早暴露真实身份。',
-          appearancePrompt: 'young East Asian innkeeper in warm brown traditional robe, lantern glow, ink-stained sleeve, misty rain inn',
-        },
-        createdAt: now + 1,
-        updatedAt: now + 1,
-      };
-      const wb = buildDemoAsset('worldbook');
-      const pre = buildDemoAsset('preset');
-      const rule = buildDemoAsset('rule');
-
-      await Promise.all([
-        repo.saveAsset(c1),
-        repo.saveAsset(c2),
-        repo.saveAsset(wb),
-        repo.saveAsset(pre),
-        repo.saveAsset(rule),
-      ]);
-
-      const { book, nodes } = await repo.createBookWithInitialParagraphs({
-        title: '无名驿·雨夜',
-        genre: '古风悬疑',
-        worldview: '江南旧官道三岔口的孤驿，亥时三刻落锁，雨夜常有旧案回声。',
-        chapterTitle: '第一章 · 雨夜无名驿',
-        apiId: settings.defaultTextApiId,
-        imageApiId: settings.defaultImageApiId,
-        styleId: 'st-cinematic',
-        presentCharIds: [c1.id, c2.id],
-        mountedAssetIds: [c1.id, c2.id, wb.id, pre.id, rule.id],
-        paragraphs: [
-          {
-            text: '秋雨在亥时骤然变急，檐角坠下的水线几乎连成一道灰白的帘子。沈砚收起那把竹骨微裂的油纸伞，在门槛外抖落最后几滴冷水，才迈步进了无名驿的大堂。',
-            speaker: null,
-            source: 'import',
-          },
-          {
-            text: '「这么大的雨，客官竟是独行？二楼东侧还剩一间清净房，只是夜里风大，窗栓不大牢靠。」',
-            speaker: '陆青盏',
-            charId: c2.id,
-            source: 'import',
-          },
-          {
-            text: '沈砚没有立刻接房牌，只不动声色地接过粗陶茶盏。指腹掠过杯沿时，茶水已凉了大半——这茶不是刚沏的，倒像是早已备好、却一直没等来该喝它的人。',
-            speaker: null,
-            source: 'import',
-          },
-          {
-            text: '「二楼西厢灯还亮着。掌柜方才说今晚只我一人投宿，是我听岔了，还是楼上那位不算客人？」',
-            speaker: '沈砚',
-            charId: c1.id,
-            source: 'import',
-          },
-          {
-            text: '「那张字条是三日前失踪的徽州茶商留下的。沈大人若真要上楼……离亥时三刻，还剩一炷香。」',
-            speaker: '陆青盏',
-            charId: c2.id,
-            source: 'import',
-          },
-        ],
-      });
-
-      // Add a second variant on paragraph 3 to showcase `1/2` branch pill immediately
-      if (nodes[2]) {
-        await repo.addVariant(nodes[2].id, {
-          text: '沈砚忽然伸出两指，不轻不重地按住了柜台边缘摊开的蓝皮账册。纸页下方压着一角未干的朱砂印泥，陆青盏的笑意在灯影里微微一滞。',
-          speaker: null,
-          source: 'import',
-        });
-        // Reset activeVariantIdx to 0 so user sees `1/2`
-        const updated3 = await repo.listChapterNodes(book.id, book.activeChapterId);
-        const third = updated3.find((n) => n.id === nodes[2].id);
-        if (third) {
-          await repo.updateNode({ ...third, activeVariantIdx: 0 });
-        }
-      }
-
-      await repo.addMemory({
-        bookId: book.id,
-        chapterId: book.activeChapterId,
-        text: '沈砚察觉粗陶茶水早已微凉，蓝皮账册夹层残留未干朱砂印泥。',
-        active: true,
-        source: 'manual',
-      });
-      await repo.addMemory({
-        bookId: book.id,
-        chapterId: book.activeChapterId,
-        text: '徽州茶商三日前失踪，留下亥时三刻勿添茶字条，二楼西厢灯火仍亮。',
-        active: true,
-        source: 'manual',
-      });
-
-      const assets = await repo.listAssets();
-      set({ assets, importSheetOpen: false });
-      await get().refreshActiveBookData();
-      set({ focusBookId: book.id });
-      get().showToast('已导入《无名驿·雨夜》完整体验包');
-      return;
-    }
-
-    if (kind === 'novel') {
-      const { book } = await repo.createBookWithInitialParagraphs({
-        title: '雨落长街',
-        genre: '文艺悬疑',
-        chapterTitle: '第一章 · 青石板',
-        apiId: settings.defaultTextApiId,
-        imageApiId: settings.defaultImageApiId,
-        styleId: settings.defaultStyleId,
-        presentCharIds: [],
-        mountedAssetIds: [],
-        paragraphs: [
-          {
-            text: '长街尽头的路灯在细雨里晕开一圈淡黄的光，旧书店的木门轻轻响了一声，铜铃余韵落在潮湿的青石板上。',
-            source: 'import',
-          },
-        ],
-      });
-      await get().refreshActiveBookData();
-      set({ focusBookId: book.id, importSheetOpen: false });
-      get().showToast('已导入示例小说《雨落长街》');
-      return;
-    }
-
-    const asset = buildDemoAsset(kind);
-    await repo.saveAsset(asset);
-    const assets = await repo.listAssets();
-    set({ assets, importSheetOpen: false });
-    get().showToast(`已导入示例：${asset.name}`);
   },
 
   addMemory: async (text, source = 'manual') => {
@@ -1051,7 +918,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
         api,
         messages: composed.messages,
         params: settings.params,
-        isAdult: settings.isAdult,
+        isAdult: Boolean(settings.isAdult && book.adultMode !== false),
         signal: controller.signal,
         callbacks: {
           onThinkingDelta: (td) => {
@@ -1247,7 +1114,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
         api,
         messages: composed.messages,
         params: settings.params,
-        isAdult: settings.isAdult,
+        isAdult: Boolean(settings.isAdult && book.adultMode !== false),
         signal: controller.signal,
         callbacks: {
           onThinkingDelta: (td) => {
@@ -1392,7 +1259,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
         api,
         messages: composed.messages,
         params: settings.params,
-        isAdult: settings.isAdult,
+        isAdult: Boolean(settings.isAdult && book.adultMode !== false),
         signal: controller.signal,
         callbacks: {
           onThinkingDelta: (td) => {
@@ -1518,7 +1385,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
         api,
         messages: composed.messages,
         params: { ...settings.params, temp: Math.min(1.4, settings.params.temp + 0.12) },
-        isAdult: settings.isAdult,
+        isAdult: Boolean(settings.isAdult && book.adultMode !== false),
         signal: controller.signal,
         callbacks: {
           onThinkingDelta: (td) => {
@@ -1783,7 +1650,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
         api,
         messages: composed.messages,
         params: settings.params,
-        isAdult: settings.isAdult,
+        isAdult: Boolean(settings.isAdult && book.adultMode !== false),
         callbacks: {
           onDelta: (delta) => {
             rawAcc += delta;
@@ -1895,3 +1762,36 @@ export function createQuickCharacterAsset(name: string, bio: string): Asset {
     updatedAt: now,
   };
 }
+
+/**
+ * Find any extracted worldbook assets linked to a character card
+ * (supports explicit `embeddedWorldbookId`, `linkedCharId`, and legacy name-based matching).
+ */
+export function findEmbeddedWorldbooksForChar(charAsset: Asset, allAssets: Asset[]): Asset[] {
+  if (charAsset.type !== 'character') return [];
+  const legacyName = `${charAsset.name} · 内嵌世界书`;
+  const seen = new Set<string>();
+  const matched: Asset[] = [];
+
+  for (const a of allAssets) {
+    if (a.type !== 'worldbook') continue;
+    const isLinked =
+      (charAsset.embeddedWorldbookId && a.id === charAsset.embeddedWorldbookId) ||
+      a.linkedCharId === charAsset.id ||
+      a.name === legacyName;
+    if (isLinked && !seen.has(a.id)) {
+      seen.add(a.id);
+      matched.push(a);
+    }
+  }
+  return matched;
+}
+
+export function getCharEmbeddedLoreCount(charAsset: Asset, allAssets: Asset[]): number {
+  const linked = findEmbeddedWorldbooksForChar(charAsset, allAssets);
+  if (linked.length > 0) {
+    return linked.reduce((sum, w) => sum + (w.worldbookData?.entries.length ?? 0), 0);
+  }
+  return charAsset.characterData?.character_book?.entries.length ?? 0;
+}
+

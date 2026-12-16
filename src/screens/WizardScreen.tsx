@@ -1,6 +1,11 @@
-import React, { useState } from 'react';
-import { createQuickCharacterAsset, useEchoStore } from '@/store/useEchoStore';
-import { WIZARD_GENRES } from '@/db/defaults';
+import React, { useMemo, useState } from 'react';
+import {
+  createQuickCharacterAsset,
+  findEmbeddedWorldbooksForChar,
+  getCharEmbeddedLoreCount,
+  useEchoStore,
+} from '@/store/useEchoStore';
+import { WIZARD_GENRES, type WizardGenreItem } from '@/db/defaults';
 import { AvatarCircle } from '@/components/Avatar';
 import { StyleGrid } from '@/components/StyleGrid';
 import { composeNarrativePrompt } from '@/core/narrative/contextComposer';
@@ -18,7 +23,7 @@ export const WizardScreen: React.FC = () => {
   const showToast = useEchoStore((s) => s.showToast);
 
   const [step, setStep] = useState(1);
-  const [genre, setGenre] = useState(WIZARD_GENRES[0].name);
+  const [selectedGenres, setSelectedGenres] = useState<string[]>([WIZARD_GENRES[0].name]);
   const [customGenre, setCustomGenre] = useState('');
   const [worldview, setWorldview] = useState('');
   const [selectedCharIds, setSelectedCharIds] = useState<string[]>([]);
@@ -28,17 +33,105 @@ export const WizardScreen: React.FC = () => {
 
   const [title, setTitle] = useState('');
   const [styleId, setStyleId] = useState(settings.defaultStyleId);
+  const [selectedPresetAssetIds, setSelectedPresetAssetIds] = useState<string[]>([]);
+  const [adultMode, setAdultMode] = useState(false);
   const [opening, setOpening] = useState('');
   const [candidates, setCandidates] = useState<string[]>([]);
   const [genLoading, setGenLoading] = useState(false);
 
   const characterAssets = assets.filter((a) => a.type === 'character');
-  const effectiveGenre = customGenre.trim() || genre;
+  const importedPresetAssets = assets.filter((a) => a.type === 'preset');
+
+  const classicGenres = useMemo(
+    () => WIZARD_GENRES.filter((g) => g.group === 'classic'),
+    []
+  );
+  const quirkyGenres = useMemo(
+    () => WIZARD_GENRES.filter((g) => g.group === 'quirky'),
+    []
+  );
+  const adultGenres = useMemo(
+    () => (settings.isAdult ? WIZARD_GENRES.filter((g) => g.group === 'adult') : []),
+    [settings.isAdult]
+  );
+
+  // Filter presets strictly by global 18+ gate
+  const generalPresets = useMemo(
+    () => settings.styles.filter((s) => !s.adultOnly),
+    [settings.styles]
+  );
+  const adultPresets = useMemo(
+    () => (settings.isAdult ? settings.styles.filter((s) => Boolean(s.adultOnly)) : []),
+    [settings.styles, settings.isAdult]
+  );
+
+  // Auto-resolve effective genre string from multi-selected tags + optional custom genre
+  const visibleSelectedGenres = selectedGenres.filter((name) => {
+    const meta = WIZARD_GENRES.find((g) => g.name === name);
+    return !meta?.adultOnly || settings.isAdult;
+  });
+  const effectiveGenre = useMemo(() => {
+    const parts = [...visibleSelectedGenres];
+    if (customGenre.trim()) parts.push(customGenre.trim());
+    return parts.length ? parts.join(' · ') : '自由题材';
+  }, [visibleSelectedGenres, customGenre]);
+
+  // Auto-linked embedded worldbooks for currently checked characters
+  const linkedWorldbooks = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Array<{ id: string; name: string; count: number }> = [];
+    for (const cid of selectedCharIds) {
+      const charAsset = characterAssets.find((c) => c.id === cid);
+      if (!charAsset) continue;
+      const wbs = findEmbeddedWorldbooksForChar(charAsset, assets);
+      for (const wb of wbs) {
+        if (!seen.has(wb.id)) {
+          seen.add(wb.id);
+          out.push({
+            id: wb.id,
+            name: wb.name,
+            count: wb.worldbookData?.entries.length ?? 0,
+          });
+        }
+      }
+    }
+    return out;
+  }, [selectedCharIds, characterAssets, assets]);
+
+  const toggleGenreTag = (item: WizardGenreItem) => {
+    setSelectedGenres((prev) => {
+      const exists = prev.includes(item.name);
+      if (exists) {
+        return prev.filter((x) => x !== item.name);
+      }
+      if (item.adultOnly && settings.isAdult) {
+        setAdultMode(true);
+      }
+      if (prev.length === 0) {
+        setStyleId(item.styleId);
+      }
+      return [...prev, item.name];
+    });
+  };
 
   const toggleChar = (id: string) => {
     setSelectedCharIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
+  };
+
+  const togglePresetAsset = (id: string) => {
+    setSelectedPresetAssetIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleSelectBuiltinPreset = (id: string) => {
+    setStyleId(id);
+    const found = settings.styles.find((s) => s.id === id);
+    if (found?.adultOnly && settings.isAdult) {
+      setAdultMode(true);
+    }
   };
 
   const handleQuickAddChar = async () => {
@@ -54,6 +147,12 @@ export const WizardScreen: React.FC = () => {
     showToast(`已创建角色「${created.name}」`);
   };
 
+  const effectiveStyle = useMemo(() => {
+    const found = settings.styles.find((s) => s.id === styleId);
+    if (found && (!found.adultOnly || settings.isAdult)) return found;
+    return generalPresets[0] ?? settings.styles[0];
+  }, [settings.styles, styleId, settings.isAdult, generalPresets]);
+
   const handleGenerateOpenings = async () => {
     const api =
       (settings.defaultTextApiId
@@ -65,21 +164,29 @@ export const WizardScreen: React.FC = () => {
     }
     setGenLoading(true);
     try {
-      const style = settings.styles.find((s) => s.id === styleId) ?? settings.styles[0];
       const chosenChars = characterAssets.filter((c) => selectedCharIds.includes(c.id));
+      const chosenWorldbooks = assets.filter((a) =>
+        linkedWorldbooks.some((lw) => lw.id === a.id)
+      );
+      const chosenPresets = importedPresetAssets.filter((p) =>
+        selectedPresetAssetIds.includes(p.id)
+      );
       const composed = composeNarrativePrompt({
         activePath: [],
-        mountedAssets: chosenChars,
+        mountedAssets: [...chosenChars, ...chosenWorldbooks, ...chosenPresets],
         memories: [],
-        style,
-        settings,
+        style: effectiveStyle,
+        settings: {
+          ...settings,
+          isAdult: Boolean(settings.isAdult && adultMode),
+        },
         task: {
           type: 'opening_candidates',
           title: title.trim() || `${effectiveGenre} · 新篇`,
           genre: effectiveGenre,
           worldview: worldview.trim() || undefined,
           characters: chosenChars,
-          style,
+          style: effectiveStyle,
         },
       });
       const raw = await completeText(api, composed.messages, {
@@ -90,7 +197,9 @@ export const WizardScreen: React.FC = () => {
       const jsonMatch = visible.match(/\[[\s\S]*\]/);
       if (jsonMatch) {
         const arr = JSON.parse(jsonMatch[0]) as unknown[];
-        const clean = arr.filter((x): x is string => typeof x === 'string' && x.trim().length > 10).slice(0, 3);
+        const clean = arr
+          .filter((x): x is string => typeof x === 'string' && x.trim().length > 10)
+          .slice(0, 3);
         if (clean.length) {
           setCandidates(clean);
           setOpening(clean[0]);
@@ -98,7 +207,6 @@ export const WizardScreen: React.FC = () => {
           return;
         }
       }
-      // Fallback split by blank lines
       const fallback = visible
         .split(/\n\s*\n/)
         .map((s) => s.trim())
@@ -123,17 +231,47 @@ export const WizardScreen: React.FC = () => {
       setStep((s) => s + 1);
       return;
     }
-    const finalTitle = title.trim() || `${effectiveGenre} · 新篇`;
+    const baseName = visibleSelectedGenres[0] || customGenre.trim() || '新故事';
+    const finalTitle = title.trim() || `${baseName} · 新篇`;
     await createBookFromWizard({
       title: finalTitle,
       genre: effectiveGenre,
       worldview: worldview.trim() || undefined,
       charIds: selectedCharIds,
-      styleId,
+      presetAssetIds: selectedPresetAssetIds,
+      styleId: effectiveStyle.id,
+      adultMode: Boolean(settings.isAdult && adultMode),
       apiId: settings.defaultTextApiId,
       opening,
     });
   };
+
+  const renderGenreGrid = (items: WizardGenreItem[]) => (
+    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 9 }}>
+      {items.map((g) => {
+        const on = selectedGenres.includes(g.name);
+        return (
+          <button
+            key={g.name}
+            type="button"
+            onClick={() => toggleGenreTag(g)}
+            className={`style-card tactile ${on ? 'active' : ''}`}
+            style={{ padding: '11px 12px', gap: 4 }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+              <span style={{ fontSize: 13, fontWeight: 600 }}>{g.name}</span>
+              {on && (
+                <span style={{ color: 'var(--accent)', fontWeight: 600, fontSize: 12 }}>✓</span>
+              )}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--ink-muted)', lineHeight: 1.4 }}>
+              {g.desc}
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
     <section
@@ -196,39 +334,50 @@ export const WizardScreen: React.FC = () => {
       >
         {step === 1 && (
           <>
-            <div style={{ fontSize: 17, fontWeight: 600 }}>选择世界观与题材</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-              {WIZARD_GENRES.map((g) => {
-                const on = !customGenre.trim() && genre === g.name;
-                return (
-                  <button
-                    key={g.name}
-                    onClick={() => {
-                      setGenre(g.name);
-                      setCustomGenre('');
-                      setStyleId(g.styleId);
-                    }}
-                    className={`style-card tactile ${on ? 'active' : ''}`}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ fontSize: 14, fontWeight: 600 }}>{g.name}</span>
-                      {on && (
-                        <span style={{ color: 'var(--accent)', fontWeight: 600 }}>✓</span>
-                      )}
-                    </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', lineHeight: 1.45 }}>
-                      {g.desc}
-                    </div>
-                  </button>
-                );
-              })}
+            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
+              <div style={{ fontSize: 17, fontWeight: 600 }}>选择世界观与题材</div>
+              <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>支持多选叠加</span>
+            </div>
+
+            {visibleSelectedGenres.length > 0 && (
+              <div
+                className="glass-card"
+                style={{
+                  padding: '9px 12px',
+                  fontSize: 11.5,
+                  color: 'var(--accent)',
+                  fontWeight: 500,
+                  lineHeight: 1.5,
+                }}
+              >
+                已选组合：{effectiveGenre}
+              </div>
+            )}
+
+            <div>
+              <div className="set-group-title">热门题材</div>
+              {renderGenreGrid(classicGenres)}
             </div>
 
             <div>
-              <div className="set-group-title">或自定义题材（可选）</div>
+              <div className="set-group-title">脑洞 / 猎奇 / 奇葩设定</div>
+              {renderGenreGrid(quirkyGenres)}
+            </div>
+
+            {settings.isAdult && adultGenres.length > 0 && (
+              <div>
+                <div className="set-group-title" style={{ color: 'var(--accent)' }}>
+                  成人限定与复杂取向 (18+)
+                </div>
+                {renderGenreGrid(adultGenres)}
+              </div>
+            )}
+
+            <div>
+              <div className="set-group-title">补充或自定义题材（可选）</div>
               <input
                 className="field"
-                placeholder="例如：废土公路 / 赛博刑侦 / 民国奇谭"
+                placeholder="例如：废土公路 / 赛博刑侦 / 任意自定义标签"
                 value={customGenre}
                 onChange={(e) => setCustomGenre(e.target.value)}
               />
@@ -275,6 +424,22 @@ export const WizardScreen: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {linkedWorldbooks.length > 0 && (
+              <div
+                className="glass-card"
+                style={{
+                  padding: '10px 13px',
+                  fontSize: 11.5,
+                  color: 'var(--accent)',
+                  lineHeight: 1.55,
+                  borderColor: 'var(--accent)',
+                }}
+              >
+                已自动联动开启 {linkedWorldbooks.length} 本角色内嵌世界书：
+                {linkedWorldbooks.map((w) => `「${w.name}」`).join('、')}
+              </div>
+            )}
 
             {showQuickChar && (
               <div
@@ -331,6 +496,7 @@ export const WizardScreen: React.FC = () => {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 {characterAssets.map((c) => {
                   const on = selectedCharIds.includes(c.id);
+                  const loreCount = getCharEmbeddedLoreCount(c, assets);
                   return (
                     <button
                       key={c.id}
@@ -350,6 +516,11 @@ export const WizardScreen: React.FC = () => {
                         )}
                       </div>
                       <div style={{ fontSize: 13.5, fontWeight: 600 }}>{c.name}</div>
+                      {loreCount > 0 && (
+                        <span className="badge-default" style={{ alignSelf: 'flex-start' }}>
+                          内嵌世界书 · {loreCount} 词条
+                        </span>
+                      )}
                       <div
                         className="clamp-2"
                         style={{ fontSize: 11, color: 'var(--ink-muted)', lineHeight: 1.45 }}
@@ -366,7 +537,7 @@ export const WizardScreen: React.FC = () => {
 
         {step === 3 && (
           <>
-            <div style={{ fontSize: 17, fontWeight: 600 }}>书名、文风与开篇</div>
+            <div style={{ fontSize: 17, fontWeight: 600 }}>书名、写作预设与开篇</div>
             <input
               className="field"
               placeholder="输入书名（留空将自动命名）"
@@ -374,10 +545,76 @@ export const WizardScreen: React.FC = () => {
               onChange={(e) => setTitle(e.target.value)}
             />
 
-            <div className="set-group-title" style={{ paddingBottom: 0 }}>
-              小说文风
+            {settings.isAdult && (
+              <div
+                className="glass-card"
+                style={{
+                  padding: '13px 14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                }}
+              >
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 600 }}>本书开启成人向描写 (18+)</div>
+                  <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 3, lineHeight: 1.45 }}>
+                    {adultMode
+                      ? '已开启：允许本书展开成人向感官与亲密剧情'
+                      : '当前为全年龄模式，可按需为本书单独开启'}
+                  </div>
+                </div>
+                <div
+                  onClick={() => setAdultMode((v) => !v)}
+                  className={`switch ${adultMode ? 'active' : ''}`}
+                />
+              </div>
+            )}
+
+            {importedPresetAssets.length > 0 && (
+              <div>
+                <div className="set-group-title">已导入的自定义写作预设（可叠加）</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  {importedPresetAssets.map((pre) => {
+                    const on = selectedPresetAssetIds.includes(pre.id);
+                    return (
+                      <button
+                        key={pre.id}
+                        type="button"
+                        onClick={() => togglePresetAsset(pre.id)}
+                        className={on ? 'btn-primary tactile' : 'btn-glass tactile'}
+                        style={{ height: 32, padding: '0 12px', fontSize: 12 }}
+                      >
+                        {on ? '✓ ' : '+ '}
+                        {pre.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <div className="set-group-title">内置精细写作预设</div>
+              <StyleGrid
+                styles={generalPresets}
+                activeId={effectiveStyle.id}
+                onSelect={handleSelectBuiltinPreset}
+              />
             </div>
-            <StyleGrid styles={settings.styles} activeId={styleId} onSelect={setStyleId} />
+
+            {settings.isAdult && adultPresets.length > 0 && (
+              <div>
+                <div className="set-group-title" style={{ color: 'var(--accent)' }}>
+                  成人向写作预设 (18+)
+                </div>
+                <StyleGrid
+                  styles={adultPresets}
+                  activeId={effectiveStyle.id}
+                  onSelect={handleSelectBuiltinPreset}
+                />
+              </div>
+            )}
 
             <div
               style={{

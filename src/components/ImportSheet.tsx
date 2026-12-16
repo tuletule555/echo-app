@@ -6,7 +6,6 @@ export const ImportSheet: React.FC = () => {
   const open = useEchoStore((s) => s.importSheetOpen);
   const setOpen = useEchoStore((s) => s.setImportSheetOpen);
   const importFromFile = useEchoStore((s) => s.importFromFile);
-  const importDemo = useEchoStore((s) => s.importDemo);
   const showToast = useEchoStore((s) => s.showToast);
 
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -26,29 +25,19 @@ export const ImportSheet: React.FC = () => {
     }
   };
 
-  const handleDemo = async (
-    kind: 'character' | 'worldbook' | 'preset' | 'rule' | 'novel'
-  ) => {
-    setBusy(true);
-    try {
-      await importDemo(kind);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <BottomSheet open={open} title="全资产智能导入" onClose={() => setOpen(false)}>
       <label
         className="glass-card tactile"
         style={{
-          padding: '24px 14px',
+          padding: '28px 16px',
           textAlign: 'center',
           borderStyle: 'dashed',
           borderColor: 'var(--accent)',
           cursor: busy ? 'wait' : 'pointer',
           display: 'block',
           opacity: busy ? 0.65 : 1,
+          marginBottom: 8,
         }}
       >
         <input
@@ -59,53 +48,17 @@ export const ImportSheet: React.FC = () => {
           onChange={handleFileChange}
           disabled={busy}
         />
-        <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 6 }}>
+        <div style={{ fontSize: 14.5, fontWeight: 600, marginBottom: 8 }}>
           {busy ? '正在解析本地文件…' : '选择本地文件解析'}
         </div>
-        <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', lineHeight: 1.6 }}>
-          PNG 角色卡 (chara / ccv3) · JSON 世界书 / 预设 / 正则
+        <div style={{ fontSize: 12, color: 'var(--ink-muted)', lineHeight: 1.65 }}>
+          PNG / JSON 角色卡（含内嵌世界书自动提取）
+          <br />
+          JSON 世界书 / 写作预设 / 正则规则
           <br />
           TXT / MD / EPUB 小说 · 回声本地备份 (.json / .zip)
         </div>
       </label>
-
-      <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 4 }}>
-        快速新建示例资产模板
-      </div>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, paddingBottom: 6 }}>
-        <button
-          disabled={busy}
-          onClick={() => handleDemo('character')}
-          className="btn-glass tactile"
-          style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
-        >
-          + 角色卡模板
-        </button>
-        <button
-          disabled={busy}
-          onClick={() => handleDemo('worldbook')}
-          className="btn-glass tactile"
-          style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
-        >
-          + 世界书模板
-        </button>
-        <button
-          disabled={busy}
-          onClick={() => handleDemo('preset')}
-          className="btn-glass tactile"
-          style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
-        >
-          + 写作预设
-        </button>
-        <button
-          disabled={busy}
-          onClick={() => handleDemo('rule')}
-          className="btn-glass tactile"
-          style={{ height: 32, padding: '0 12px', fontSize: 11.5 }}
-        >
-          + 正则规则
-        </button>
-      </div>
     </BottomSheet>
   );
 };
