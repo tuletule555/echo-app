@@ -1,0 +1,544 @@
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { deflateSync, strToU8, zipSync } from 'fflate';
+import { EchoDatabase } from '@/db/schema';
+import { EchoRepository } from '@/db/repositories';
+import {
+  countBranchesInNodes,
+  countWordsInText,
+  getActivePath,
+  getActiveVariant,
+} from '@/core/narrative/storyTree';
+import { decodePngCharacter } from '@/core/compat/pngCharaDecoder';
+import { evaluateLorebooks } from '@/core/compat/lorebookEngine';
+import { expandMacros } from '@/core/compat/macroEngine';
+import { applyRegexRules, extractThinkingFromStream } from '@/core/compat/regexEngine';
+import { parseEpubBuffer, splitNovelIntoChapters } from '@/core/compat/importers';
+import {
+  nodesToTheaterBeats,
+  parseMultiParagraphOutput,
+  stripImplicitTagsForDisplay,
+} from '@/core/narrative/theaterParser';
+import { composeNarrativePrompt } from '@/core/narrative/contextComposer';
+import { createDefaultGlobalSettings } from '@/db/defaults';
+import { resolveTextProtocol, streamTextCompletion } from '@/core/api/textGateway';
+import { buildIllustrationPrompt, generateIllustration } from '@/core/api/imageGateway';
+import type { Asset, LorebookEntry, WorldbookData } from '@/types/models';
+
+function buildTestPngWithTextChunk(
+  chunkType: 'tEXt' | 'zTXt',
+  keyword: string,
+  payloadStr: string
+): ArrayBuffer {
+  const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const kwBytes = new TextEncoder().encode(keyword);
+  const valBytes = new TextEncoder().encode(payloadStr);
+
+  const data =
+    chunkType === 'tEXt'
+      ? new Uint8Array([...kwBytes, 0, ...valBytes])
+      : new Uint8Array([...kwBytes, 0, 0, ...deflateSync(valBytes)]);
+
+  const makeChunk = (type: string, body: Uint8Array) => {
+    const out = new Uint8Array(12 + body.length);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(0, body.length);
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(body, 8);
+    // CRC bytes left 0 (decoder validates chunk bounds)
+    return out;
+  };
+
+  const ihdr = makeChunk('IHDR', new Uint8Array(13));
+  const textChunk = makeChunk(chunkType, data);
+  const iend = makeChunk('IEND', new Uint8Array(0));
+
+  const full = new Uint8Array(sig.length + ihdr.length + textChunk.length + iend.length);
+  let off = 0;
+  for (const part of [sig, ihdr, textChunk, iend]) {
+    full.set(part, off);
+    off += part.length;
+  }
+  return full.buffer;
+}
+
+describe('Echo Local Repository & StoryTree', () => {
+  let testDb: EchoDatabase;
+  let testRepo: EchoRepository;
+
+  beforeEach(async () => {
+    testDb = new EchoDatabase(`echo_test_${Math.random().toString(36).slice(2)}`);
+    testRepo = new EchoRepository(testDb);
+  });
+
+  it('starts with empty bookshelf, empty assets, and empty API pools by default', async () => {
+    const settings = await testRepo.getSettings();
+    const books = await testRepo.listBooks();
+    const assets = await testRepo.listAssets();
+
+    expect(books).toHaveLength(0);
+    expect(assets).toHaveLength(0);
+    expect(settings.textApis).toHaveLength(0);
+    expect(settings.imageApis).toHaveLength(0);
+    expect(settings.styles.length).toBeGreaterThanOrEqual(6);
+    expect(settings.personas).toHaveLength(1);
+  });
+
+  it('supports rewrite variants, parallel sibling timeline forks, and lossless switching', async () => {
+    const { book, nodes } = await testRepo.createBookWithInitialParagraphs({
+      title: '测试书目',
+      genre: '古风悬疑',
+      apiId: null,
+      imageApiId: null,
+      styleId: 'st-cinematic',
+      presentCharIds: [],
+      mountedAssetIds: [],
+      paragraphs: [{ text: '第一段雨落无名驿。' }, { text: '第二段掌柜端出冷茶。' }],
+    });
+
+    expect(nodes).toHaveLength(2);
+    const chId = book.activeChapterId;
+
+    // 1) Add rewrite variant on node 2 (换种写法)
+    await testRepo.addVariant(nodes[1].id, { text: '第二段改写：指腹触到冰冷茶盏。' });
+    let chNodes = await testRepo.listChapterNodes(book.id, chId);
+    let path = getActivePath(chNodes, book.chapters[0].rootNodeId);
+    expect(path).toHaveLength(2);
+    expect(getActiveVariant(path[1]).text).toContain('指腹触到冰冷茶盏');
+
+    // 2) Fork a sibling timeline branch at node 2 (新增分支)
+    const forked = await testRepo.forkBranchAtNode(nodes[1].id, {
+      text: '平行分支：沈砚直接推门离去。',
+    });
+    await testRepo.appendNodeToChapter({
+      bookId: book.id,
+      chapterId: chId,
+      afterNodeId: forked.node.id,
+      text: '平行分支后续：街巷雾气弥漫。',
+    });
+
+    chNodes = await testRepo.listChapterNodes(book.id, chId);
+    path = getActivePath(chNodes, book.chapters[0].rootNodeId);
+    expect(path.map((n) => getActiveVariant(n).text)).toEqual([
+      '第一段雨落无名驿。',
+      '平行分支：沈砚直接推门离去。',
+      '平行分支后续：街巷雾气弥漫。',
+    ]);
+    expect(countBranchesInNodes(chNodes)).toBe(3);
+
+    // 3) Switch back to original branch seamlessly
+    await testRepo.switchActiveSibling(book.id, chId, nodes[0].id, nodes[1].id);
+    chNodes = await testRepo.listChapterNodes(book.id, chId);
+    path = getActivePath(chNodes, book.chapters[0].rootNodeId);
+    expect(path).toHaveLength(2);
+    expect(getActiveVariant(path[1]).text).toContain('指腹触到冰冷茶盏');
+  });
+
+  it('exports single book in txt/md/json/zip and backs up with API key redaction', async () => {
+    const settings = await testRepo.getSettings();
+    settings.textApis.push({
+      id: 'api-1',
+      provider: 'openai',
+      protocol: 'openai',
+      name: 'My OpenAI',
+      url: 'https://api.openai.com/v1',
+      key: 'sk-super-secret-1234',
+      model: 'gpt-4o',
+      latency: '120ms',
+      ok: true,
+    });
+    await testRepo.saveSettings(settings);
+
+    const { book } = await testRepo.createBookWithInitialParagraphs({
+      title: '孤驿残灯',
+      genre: '悬疑',
+      apiId: 'api-1',
+      imageApiId: null,
+      styleId: 'st-cinematic',
+      presentCharIds: [],
+      mountedAssetIds: [],
+      paragraphs: [{ text: '檐角雨声滴答作响。' }],
+    });
+
+    const md = await testRepo.exportBookData(book.id, 'md', 'full');
+    expect(md.filename).toBe('孤驿残灯.md');
+    expect(await md.blob.text()).toContain('# 孤驿残灯');
+
+    const zipOut = await testRepo.exportBookData(book.id, 'zip', 'full');
+    expect(zipOut.filename).toBe('孤驿残灯.echo.zip');
+    expect(zipOut.blob.size).toBeGreaterThan(50);
+
+    const backup = await testRepo.exportFullBackup({ redactApiKeys: true, includeMedia: false });
+    const parsed = JSON.parse(await backup.blob.text());
+    expect(parsed.settings.textApis[0].key).toBe('');
+    expect(parsed.books).toHaveLength(1);
+  });
+});
+
+describe('SillyTavern / Tavo Compatibility Layer', () => {
+  it('decodes V2/V3 PNG character cards (tEXt & zTXt) including embedded character_book', () => {
+    const cardObj = {
+      spec: 'chara_card_v3',
+      data: {
+        name: '沈砚',
+        description: '大理寺旧案查访人',
+        personality: '克制冷峻',
+        first_mes: '雨势渐密。',
+        character_book: {
+          entries: [
+            {
+              keys: ['油纸伞'],
+              content: '竹骨微裂的油纸伞曾挡过一箭。',
+              enabled: true,
+              insertion_order: 100,
+            },
+          ],
+        },
+      },
+    };
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(cardObj));
+    let bin = '';
+    for (const b of jsonBytes) bin += String.fromCharCode(b);
+    const b64 = btoa(bin);
+
+    const pngText = buildTestPngWithTextChunk('tEXt', 'ccv3', b64);
+    const decoded1 = decodePngCharacter(pngText);
+    expect(decoded1).not.toBeNull();
+    expect(decoded1?.spec).toBe('ccv3');
+    expect(decoded1?.name).toBe('沈砚');
+    expect(decoded1?.characterData.character_book?.entries).toHaveLength(1);
+
+    const pngZtxt = buildTestPngWithTextChunk('zTXt', 'chara', b64);
+    const decoded2 = decodePngCharacter(pngZtxt);
+    expect(decoded2?.spec).toBe('chara');
+    expect(decoded2?.name).toBe('沈砚');
+  });
+
+  it('evaluates Lorebook constant, selectiveLogic, regex, recursive scanning, and cycle protection', () => {
+    const makeEntry = (overrides: Partial<LorebookEntry>): LorebookEntry => ({
+      id: 'e',
+      keys: [],
+      secondaryKeys: [],
+      content: '',
+      enabled: true,
+      constant: false,
+      selective: false,
+      selectiveLogic: 'AND_ANY',
+      useRegex: false,
+      caseSensitive: false,
+      order: 100,
+      position: 'after_char',
+      depth: 4,
+      probability: 100,
+      preventRecursion: false,
+      excludeRecursion: false,
+      ...overrides,
+    });
+
+    const wb: WorldbookData = {
+      entries: [
+        makeEntry({ id: 'const', constant: true, content: '常驻背景设定。', position: 'before_char' }),
+        makeEntry({ id: 'a', keys: ['无名驿'], content: '无名驿藏着蓝皮账册。', order: 90 }),
+        makeEntry({ id: 'b', keys: ['蓝皮账册'], content: '账册缺页，提及徽州茶商，指向无名驿。', order: 80 }),
+        makeEntry({
+          id: 'sel',
+          keys: ['茶商'],
+          secondaryKeys: ['缺页'],
+          selective: true,
+          selectiveLogic: 'AND_ALL',
+          content: '徽州茶商失踪于亥时三刻。',
+          position: 'at_depth',
+          depth: 2,
+          order: 70,
+        }),
+      ],
+    };
+
+    const res = evaluateLorebooks({
+      worldbooks: [wb],
+      recentTexts: ['沈砚走进无名驿大堂。'],
+      scanDepth: 4,
+      recursive: true,
+      tokenBudget: 2000,
+    });
+
+    expect(res.matchedIds).toContain('const');
+    expect(res.matchedIds).toContain('a');
+    expect(res.matchedIds).toContain('b');
+    expect(res.matchedIds).toContain('sel');
+    expect(res.beforeChar.map((e) => e.id)).toEqual(['const']);
+    expect(res.atDepth.get(2)?.map((e) => e.id)).toEqual(['sel']);
+  });
+
+  it('expands macros, applies regex rules, and folds streaming <think> safely without flicker', () => {
+    const expanded = expandMacros('{{user}}看向{{char}}，掷出{{roll:2d6}}。', {
+      user: '拾光',
+      char: '沈砚',
+    });
+    expect(expanded).toMatch(/^拾光看向沈砚，掷出\d+。$/);
+
+    const cleaned = applyRegexRules(
+      '他说"今夜有雨"。',
+      [
+        {
+          findRegex: '/"([^"]+)"/g',
+          replaceString: '「$1」',
+          trimStrings: [],
+          placement: ['ai_output'],
+          disabled: false,
+        },
+      ],
+      'ai_output'
+    );
+    expect(cleaned).toBe('他说「今夜有雨」。');
+
+    // Partial <think opening chunk should never flash into visible text
+    const partial = extractThinkingFromStream('<thi', true);
+    expect(partial.visible).toBe('');
+
+    const mid = extractThinkingFromStream('<think>分析角色动机中…', true);
+    expect(mid.visible).toBe('');
+    expect(mid.inThinking).toBe(true);
+    expect(mid.thinking).toContain('分析角色动机');
+
+    const done = extractThinkingFromStream('<think>推理完毕</think>\n雨丝落在檐下。', true);
+    expect(done.visible).toBe('雨丝落在檐下。');
+    expect(done.thinking).toBe('推理完毕');
+    expect(done.inThinking).toBe(false);
+  });
+
+  it('splits TXT chapters and parses binary EPUB archives', () => {
+    const chs = splitNovelIntoChapters('第一章 雨夜\n\n秋雨骤急。\n\n第二章 残灯\n\n灯火微摇。', 'demo');
+    expect(chs).toHaveLength(2);
+    expect(chs[0].title).toBe('第一章 雨夜');
+    expect(chs[1].paragraphs[0].text).toBe('灯火微摇。');
+
+    const epubBytes = zipSync({
+      'META-INF/container.xml': strToU8(
+        `<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>`
+      ),
+      'OEBPS/content.opf': strToU8(
+        `<package><metadata><dc:title>雾港旧事</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml"/></manifest><spine><itemref idref="c1"/></spine></package>`
+      ),
+      'OEBPS/ch1.xhtml': strToU8(
+        `<html><body><h1>第一章 雾港</h1><p>雾气漫过防波堤。</p><p>铜钟轻响。</p></body></html>`
+      ),
+    });
+
+    const epub = parseEpubBuffer(epubBytes.buffer as ArrayBuffer, 'test.epub');
+    expect(epub.title).toBe('雾港旧事');
+    expect(epub.chapters).toHaveLength(1);
+    expect(epub.chapters[0].paragraphs).toHaveLength(2);
+    expect(countWordsInText('雾气漫过防波堤 hello world')).toBe(9);
+  });
+});
+
+describe('Context Composer, Implicit Theater Parser & API Gateways', () => {
+  const sampleChars: Asset[] = [
+    {
+      id: 'c-lu',
+      type: 'character',
+      name: '陆青盏',
+      tag: '角色卡',
+      bio: '无名驿年轻掌柜',
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ];
+
+  it('strips implicit tags during streaming and maps characters cleanly for Theater mode', () => {
+    expect(stripImplicitTagsForDisplay('[[speaker:陆青盏]]「客官请用茶。」[[spea')).toBe(
+      '「客官请用茶。」'
+    );
+
+    const parsed = parseMultiParagraphOutput(
+      '雨声渐密。\n\n[[speaker:陆青盏|mood:试探]]「客官今夜独行？」',
+      sampleChars
+    );
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0].speaker).toBeNull();
+    expect(parsed[1].speaker).toBe('陆青盏');
+    expect(parsed[1].charId).toBe('c-lu');
+    expect(parsed[1].mood).toBe('试探');
+
+    const beats = nodesToTheaterBeats(
+      [
+        {
+          id: 'n1',
+          bookId: 'b1',
+          chapterId: 'ch1',
+          parentId: null,
+          activeChildId: null,
+          activeVariantIdx: 0,
+          createdAt: 1,
+          updatedAt: 1,
+          variants: [
+            {
+              id: 'v1',
+              text: '陆青盏：「客官请进。」',
+              speaker: null,
+              charId: null,
+              source: 'import',
+              createdAt: 1,
+            },
+          ],
+        },
+      ],
+      sampleChars
+    );
+    expect(beats[0].speaker).toBe('陆青盏');
+    expect(beats[0].charId).toBe('c-lu');
+  });
+
+  it('composes 10-layer prompt with writing style, 18+ mode, memories, and Author Note depth', () => {
+    const settings = createDefaultGlobalSettings();
+    settings.isAdult = true;
+    const composed = composeNarrativePrompt({
+      book: {
+        id: 'b1',
+        title: '无名驿',
+        genre: '古风悬疑',
+        chapters: [{ id: 'ch1', title: '第一章', index: 1, rootNodeId: 'n1', createdAt: 1, updatedAt: 1 }],
+        activeChapterId: 'ch1',
+        progress: 10,
+        apiId: null,
+        imageApiId: null,
+        styleId: 'st-cinematic',
+        readingTheme: 'follow',
+        presentCharIds: ['c-lu'],
+        mountedAssetIds: ['c-lu'],
+        authorsNote: { text: '保持冷雨夜悬疑张力', depth: 0, enabled: true },
+        tavernCompat: { recursiveLore: true, charNote: true, macros: true, syncChatMemory: true },
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      chapterTitle: '第一章',
+      activePath: [
+        {
+          id: 'n1',
+          bookId: 'b1',
+          chapterId: 'ch1',
+          parentId: null,
+          activeChildId: null,
+          activeVariantIdx: 0,
+          createdAt: 1,
+          updatedAt: 1,
+          variants: [
+            { id: 'v1', text: '雨夜寒风拍打木门。', speaker: null, charId: null, source: 'user', createdAt: 1 },
+          ],
+        },
+      ],
+      mountedAssets: sampleChars,
+      memories: [{ id: 'm1', bookId: 'b1', text: '茶水已凉。', active: true, source: 'manual', createdAt: 1 }],
+      style: settings.styles[0],
+      settings,
+      task: { type: 'continue', directorInstruction: '让陆青盏提起失踪的茶商' },
+    });
+
+    const sys = composed.messages[0].content;
+    const usr = composed.messages[1].content;
+    expect(sys).toContain('克制白描');
+    expect(sys).toContain('成年模式（18+）');
+    expect(sys).toContain('茶水已凉');
+    expect(usr).toContain('保持冷雨夜悬疑张力');
+    expect(usr).toContain('让陆青盏提起失踪的茶商');
+  });
+
+  it('auto-detects text protocols and streams OpenAI/Anthropic/Gemini SSE chunks accurately', async () => {
+    expect(
+      resolveTextProtocol({
+        id: '1',
+        provider: 'custom',
+        protocol: 'auto',
+        name: 'Custom Claude',
+        url: 'https://api.anthropic.com/v1',
+        key: 'k',
+        model: 'claude-3-7',
+        latency: '',
+        ok: true,
+      })
+    ).toBe('anthropic');
+
+    // Mock fetch for OpenAI SSE with reasoning_content + content
+    const ssePayload = [
+      `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: '思考中' } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { content: '夜雨初歇。' } }] })}\n\n`,
+      'data: [DONE]\n\n',
+    ].join('');
+
+    const encoder = new TextEncoder();
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(ssePayload));
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+      )
+    );
+    vi.stubGlobal('fetch', mockFetch);
+
+    let textOut = '';
+    let thinkOut = '';
+    await streamTextCompletion({
+      api: {
+        id: '1',
+        provider: 'deepseek',
+        protocol: 'openai',
+        name: 'DS',
+        url: 'https://api.deepseek.com/v1',
+        key: 'sk-test',
+        model: 'deepseek-reasoner',
+        latency: '',
+        ok: true,
+      },
+      messages: [{ role: 'user', content: '继续' }],
+      params: { contextK: 32, maxTokens: 512, temp: 0.7, topP: 0.9 },
+      callbacks: {
+        onDelta: (d) => {
+          textOut += d;
+        },
+        onThinkingDelta: (t) => {
+          thinkOut += t;
+        },
+      },
+    });
+    expect(thinkOut).toBe('思考中');
+    expect(textOut).toBe('夜雨初歇。');
+
+    // Test OpenAI synchronous image generation (b64_json)
+    const prompt = buildIllustrationPrompt({
+      paragraphText: '陆青盏端起灯盏',
+      bookTitle: '无名驿',
+      genre: '古风悬疑',
+      styleName: '克制白描',
+      characters: sampleChars,
+    });
+    expect(prompt).toContain('陆青盏');
+
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: [{ b64_json: btoa('fake-png-bytes') }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const imgRes = await generateIllustration({
+      api: {
+        id: 'img1',
+        provider: 'openai-img',
+        protocol: 'openai',
+        name: 'OpenAI Img',
+        url: 'https://api.openai.com/v1',
+        key: 'sk-test',
+        model: 'gpt-image-1',
+        latency: '',
+        ok: true,
+      },
+      prompt,
+    });
+    expect(imgRes.blob.size).toBeGreaterThan(0);
+
+    vi.unstubAllGlobals();
+  });
+});

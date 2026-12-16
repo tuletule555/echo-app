@@ -1,0 +1,1612 @@
+import { create } from 'zustand';
+import { Capacitor } from '@capacitor/core';
+import { StatusBar, Style } from '@capacitor/status-bar';
+import { repo, saveOrShareFile } from '@/db/repositories';
+import {
+  buildDemoAsset,
+  createDefaultGlobalSettings,
+  getThemeMeta,
+} from '@/db/defaults';
+import {
+  getActivePath,
+  getActiveVariant,
+  getNodeBranchMeta,
+  makeId,
+} from '@/core/narrative/storyTree';
+import { composeNarrativePrompt } from '@/core/narrative/contextComposer';
+import {
+  applyRegexRules,
+  extractThinkingFromStream,
+} from '@/core/compat/regexEngine';
+import {
+  parseMultiParagraphOutput,
+  stripImplicitTagsForDisplay,
+} from '@/core/narrative/theaterParser';
+import { completeText, streamTextCompletion } from '@/core/api/textGateway';
+import {
+  buildIllustrationPrompt,
+  generateIllustration,
+} from '@/core/api/imageGateway';
+import { importLocalFile } from '@/core/compat/importers';
+import type {
+  AppThemeId,
+  Asset,
+  Book,
+  ExportFormat,
+  ExportScope,
+  GlobalSettings,
+  MemoryEntry,
+  ScreenId,
+  StoryNode,
+  TavernMessage,
+  TextApiConfig,
+  WritingStyle,
+} from '@/types/models';
+
+export interface BookStatSummary {
+  words: number;
+  branches: number;
+  excerpt: string;
+}
+
+export interface StreamState {
+  active: boolean;
+  mode: 'continue' | 'rewrite' | 'branch' | 'compile' | null;
+  targetNodeId: string | null;
+  visibleText: string;
+  thinkingText: string;
+  inThinking: boolean;
+  error: string | null;
+  lastRetryPayload: {
+    mode: 'continue' | 'rewrite' | 'branch';
+    directorInstruction?: string;
+    targetNodeId?: string;
+  } | null;
+}
+
+export interface ConfirmDialogState {
+  title: string;
+  message: string;
+  okLabel: string;
+  danger?: boolean;
+  onConfirm: () => void;
+}
+
+interface EchoStore {
+  ready: boolean;
+  settings: GlobalSettings;
+  books: Book[];
+  bookStats: Record<string, BookStatSummary>;
+  assets: Asset[];
+  activeNodes: StoryNode[];
+  activeMemories: MemoryEntry[];
+
+  screen: ScreenId;
+  prevScreen: 'home' | 'assets';
+  focusBookId: string | null;
+  activeBookId: string | null;
+
+  theaterOpen: boolean;
+  theaterIdx: number;
+  theaterAuto: boolean;
+
+  tavernOpen: boolean;
+  tavernCharId: string | null;
+  tavernQuote: string | null;
+
+  importSheetOpen: boolean;
+  settingsInitialSub: string | null;
+  inSubTier: boolean;
+
+  toast: string | null;
+  confirmDialog: ConfirmDialogState | null;
+
+  stream: StreamState;
+  illustratingNodeId: string | null;
+  illustratingStage: string;
+  illustrationError: { nodeId: string; message: string } | null;
+
+  bootstrap: () => Promise<void>;
+  showToast: (msg: string) => void;
+  openConfirm: (cfg: ConfirmDialogState) => void;
+  closeConfirm: () => void;
+
+  setScreen: (screen: ScreenId, opts?: { settingsSub?: string | null }) => void;
+  setInSubTier: (inSub: boolean) => void;
+  setFocusBookId: (id: string | null) => void;
+  cycleFocusBook: () => void;
+  setImportSheetOpen: (open: boolean) => void;
+
+  setTheme: (theme: AppThemeId) => Promise<void>;
+  updateSettings: (updater: (prev: GlobalSettings) => GlobalSettings) => Promise<void>;
+
+  openBook: (bookId: string, openTheaterAfter?: boolean) => Promise<void>;
+  refreshActiveBookData: () => Promise<void>;
+  updateBook: (book: Book) => Promise<void>;
+  deleteBook: (bookId: string) => Promise<void>;
+  switchChapter: (chapterId: string) => Promise<void>;
+  addChapter: (title?: string) => Promise<void>;
+  renameChapter: (chapterId: string, title: string) => Promise<void>;
+
+  createBookFromWizard: (params: {
+    title: string;
+    genre: string;
+    worldview?: string;
+    charIds: string[];
+    styleId: string;
+    apiId: string | null;
+    opening: string;
+  }) => Promise<Book>;
+
+  saveAsset: (asset: Asset) => Promise<Asset>;
+  deleteAsset: (assetId: string) => Promise<void>;
+  importFromFile: (file: File) => Promise<void>;
+  importDemo: (kind: 'bundle' | 'character' | 'worldbook' | 'preset' | 'rule' | 'novel') => Promise<void>;
+
+  addMemory: (text: string, source?: MemoryEntry['source']) => Promise<void>;
+  toggleMemory: (id: string) => Promise<void>;
+  deleteMemory: (id: string) => Promise<void>;
+  runAutoSummary: (silent?: boolean) => Promise<void>;
+
+  // StoryTree operations
+  cycleNodeVariant: (nodeId: string) => Promise<void>;
+  selectNodeVariant: (nodeId: string, idx: number) => Promise<void>;
+  switchNodeSibling: (nodeId: string, targetSiblingId: string) => Promise<void>;
+  editNodeText: (nodeId: string, text: string) => Promise<void>;
+  deleteNodeFromPath: (nodeId: string) => Promise<void>;
+
+  // Narrative AI streaming & illustration
+  runContinue: (directorInstruction?: string) => Promise<void>;
+  runRewriteNode: (nodeId: string, instruction?: string) => Promise<void>;
+  runForkBranchNode: (nodeId: string, instruction?: string) => Promise<void>;
+  retryLastStream: () => Promise<void>;
+  clearStreamError: () => void;
+  abortStream: () => void;
+  generateNodeIllustration: (nodeId: string) => Promise<void>;
+
+  // Theater
+  enterTheater: (startIdx?: number) => void;
+  exitTheater: () => void;
+  setTheaterIdx: (idx: number) => void;
+  setTheaterAuto: (auto: boolean) => void;
+
+  // Tavern
+  openTavern: (charId?: string | null, quote?: string | null) => void;
+  closeTavern: () => void;
+  compileTavernToStory: (charId: string, messages: TavernMessage[]) => Promise<void>;
+
+  // Export & Backup
+  exportBook: (bookId: string, fmt: ExportFormat, scope: ExportScope) => Promise<void>;
+  exportFullBackup: (redactApiKeys: boolean, includeMedia: boolean) => Promise<void>;
+  restoreBackupFile: (file: File) => Promise<void>;
+  clearAllLocalData: () => Promise<void>;
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let activeStreamAbort: AbortController | null = null;
+
+function applyThemeToDocument(themeId: AppThemeId, fontSize: number) {
+  const meta = getThemeMeta(themeId);
+  document.documentElement.setAttribute('data-theme', themeId);
+  document.documentElement.style.setProperty('--prose-size', `${fontSize}px`);
+  const themeColorMeta = document.getElementById('meta-theme-color');
+  if (themeColorMeta) {
+    themeColorMeta.setAttribute('content', meta.themeColor);
+  }
+  if (Capacitor.isNativePlatform()) {
+    StatusBar.setStyle({
+      style: meta.group === 'dark' ? Style.Dark : Style.Light,
+    }).catch(() => {});
+  }
+}
+
+function getEffectiveTextApi(settings: GlobalSettings, book: Book | undefined): TextApiConfig | null {
+  if (book?.apiId) {
+    const found = settings.textApis.find((a) => a.id === book.apiId);
+    if (found) return found;
+  }
+  if (settings.defaultTextApiId) {
+    const def = settings.textApis.find((a) => a.id === settings.defaultTextApiId);
+    if (def) return def;
+  }
+  return settings.textApis[0] ?? null;
+}
+
+function getEffectiveStyle(settings: GlobalSettings, book: Book | undefined): WritingStyle {
+  const id = book?.styleId || settings.defaultStyleId;
+  return settings.styles.find((s) => s.id === id) ?? settings.styles[0];
+}
+
+const INITIAL_STREAM: StreamState = {
+  active: false,
+  mode: null,
+  targetNodeId: null,
+  visibleText: '',
+  thinkingText: '',
+  inThinking: false,
+  error: null,
+  lastRetryPayload: null,
+};
+
+export const useEchoStore = create<EchoStore>((set, get) => ({
+  ready: false,
+  settings: createDefaultGlobalSettings(),
+  books: [],
+  bookStats: {},
+  assets: [],
+  activeNodes: [],
+  activeMemories: [],
+
+  screen: 'home',
+  prevScreen: 'home',
+  focusBookId: null,
+  activeBookId: null,
+
+  theaterOpen: false,
+  theaterIdx: 0,
+  theaterAuto: false,
+
+  tavernOpen: false,
+  tavernCharId: null,
+  tavernQuote: null,
+
+  importSheetOpen: false,
+  settingsInitialSub: null,
+  inSubTier: false,
+
+  toast: null,
+  confirmDialog: null,
+
+  stream: INITIAL_STREAM,
+  illustratingNodeId: null,
+  illustratingStage: '',
+  illustrationError: null,
+
+  bootstrap: async () => {
+    const [settings, books, assets] = await Promise.all([
+      repo.getSettings(),
+      repo.listBooks(),
+      repo.listAssets(),
+    ]);
+    applyThemeToDocument(settings.theme, settings.fontSize);
+
+    const statsEntries = await Promise.all(
+      books.map(async (b) => [b.id, await repo.getBookStats(b)] as const)
+    );
+    const bookStats: Record<string, BookStatSummary> = Object.fromEntries(statsEntries);
+
+    set({
+      ready: true,
+      settings,
+      books,
+      bookStats,
+      assets,
+      focusBookId: books[0]?.id ?? null,
+      activeBookId: books[0]?.id ?? null,
+    });
+  },
+
+  showToast: (msg: string) => {
+    set({ toast: msg });
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => set({ toast: null }), 2200);
+  },
+
+  openConfirm: (cfg) => set({ confirmDialog: cfg }),
+  closeConfirm: () => set({ confirmDialog: null }),
+
+  setScreen: (screen, opts) => {
+    const curr = get().screen;
+    const prevScreen =
+      curr === 'home' || curr === 'assets' ? curr : get().prevScreen;
+    set({
+      screen,
+      prevScreen,
+      settingsInitialSub: opts?.settingsSub ?? null,
+      inSubTier: Boolean(opts?.settingsSub),
+    });
+  },
+
+  setInSubTier: (inSub) => set({ inSubTier: inSub }),
+
+  setFocusBookId: (id) => set({ focusBookId: id }),
+
+  cycleFocusBook: () => {
+    const { books, focusBookId } = get();
+    if (books.length <= 1) return;
+    const idx = books.findIndex((b) => b.id === focusBookId);
+    const next = books[(idx + 1) % books.length];
+    set({ focusBookId: next.id });
+  },
+
+  setImportSheetOpen: (open) => set({ importSheetOpen: open }),
+
+  setTheme: async (theme) => {
+    const next = { ...get().settings, theme };
+    applyThemeToDocument(theme, next.fontSize);
+    set({ settings: next });
+    await repo.saveSettings(next);
+  },
+
+  updateSettings: async (updater) => {
+    const next = updater(get().settings);
+    applyThemeToDocument(next.theme, next.fontSize);
+    set({ settings: next });
+    await repo.saveSettings(next);
+  },
+
+  openBook: async (bookId, openTheaterAfter = false) => {
+    const book = get().books.find((b) => b.id === bookId) ?? (await repo.getBook(bookId));
+    if (!book) return;
+    const [nodes, memories] = await Promise.all([
+      repo.listChapterNodes(book.id, book.activeChapterId),
+      repo.listMemories(book.id),
+    ]);
+    set({
+      activeBookId: book.id,
+      focusBookId: book.id,
+      activeNodes: nodes,
+      activeMemories: memories,
+      screen: 'reader',
+      theaterOpen: openTheaterAfter,
+      theaterIdx: 0,
+      theaterAuto: false,
+      stream: INITIAL_STREAM,
+      illustrationError: null,
+    });
+  },
+
+  refreshActiveBookData: async () => {
+    const { activeBookId } = get();
+    const books = await repo.listBooks();
+    const statsEntries = await Promise.all(
+      books.map(async (b) => [b.id, await repo.getBookStats(b)] as const)
+    );
+    const bookStats = Object.fromEntries(statsEntries);
+
+    if (!activeBookId) {
+      set({ books, bookStats, activeNodes: [], activeMemories: [] });
+      return;
+    }
+    const activeBook = books.find((b) => b.id === activeBookId);
+    if (!activeBook) {
+      set({
+        books,
+        bookStats,
+        activeBookId: books[0]?.id ?? null,
+        focusBookId: books[0]?.id ?? null,
+        activeNodes: [],
+        activeMemories: [],
+      });
+      return;
+    }
+    const [nodes, memories] = await Promise.all([
+      repo.listChapterNodes(activeBook.id, activeBook.activeChapterId),
+      repo.listMemories(activeBook.id),
+    ]);
+    set({ books, bookStats, activeNodes: nodes, activeMemories: memories });
+  },
+
+  updateBook: async (book) => {
+    const saved = await repo.saveBook(book);
+    const books = get().books.map((b) => (b.id === saved.id ? saved : b));
+    set({ books });
+  },
+
+  deleteBook: async (bookId) => {
+    await repo.deleteBook(bookId);
+    const books = await repo.listBooks();
+    const statsEntries = await Promise.all(
+      books.map(async (b) => [b.id, await repo.getBookStats(b)] as const)
+    );
+    set({
+      books,
+      bookStats: Object.fromEntries(statsEntries),
+      focusBookId: books[0]?.id ?? null,
+      activeBookId: books[0]?.id ?? null,
+      activeNodes: [],
+      activeMemories: [],
+      screen: 'home',
+      theaterOpen: false,
+      tavernOpen: false,
+    });
+    get().showToast('已删除书目');
+  },
+
+  switchChapter: async (chapterId) => {
+    const book = get().books.find((b) => b.id === get().activeBookId);
+    if (!book) return;
+    const updated = { ...book, activeChapterId: chapterId };
+    await repo.saveBook(updated);
+    const nodes = await repo.listChapterNodes(updated.id, chapterId);
+    set({
+      books: get().books.map((b) => (b.id === updated.id ? updated : b)),
+      activeNodes: nodes,
+      theaterIdx: 0,
+      theaterAuto: false,
+    });
+  },
+
+  addChapter: async (title) => {
+    const bookId = get().activeBookId;
+    if (!bookId) return;
+    const updated = await repo.addChapter(bookId, title);
+    set({
+      books: get().books.map((b) => (b.id === updated.id ? updated : b)),
+      activeNodes: [],
+      theaterIdx: 0,
+    });
+    get().showToast(`已新建 ${updated.chapters[updated.chapters.length - 1].title}`);
+  },
+
+  renameChapter: async (chapterId, title) => {
+    const book = get().books.find((b) => b.id === get().activeBookId);
+    if (!book || !title.trim()) return;
+    const updated: Book = {
+      ...book,
+      chapters: book.chapters.map((c) =>
+        c.id === chapterId ? { ...c, title: title.trim(), updatedAt: Date.now() } : c
+      ),
+    };
+    await repo.saveBook(updated);
+    set({ books: get().books.map((b) => (b.id === updated.id ? updated : b)) });
+    get().showToast('已更新章节名称');
+  },
+
+  createBookFromWizard: async (params) => {
+    const { settings } = get();
+    const opening =
+      params.opening.trim() ||
+      `薄雾渐起，属于《${params.title}》的第一页在安静的灯光下缓缓展开。`;
+
+    const { book } = await repo.createBookWithInitialParagraphs({
+      title: params.title,
+      genre: params.genre,
+      worldview: params.worldview,
+      chapterTitle: '第一章 · 序幕',
+      apiId: params.apiId ?? settings.defaultTextApiId,
+      imageApiId: settings.defaultImageApiId,
+      styleId: params.styleId,
+      presentCharIds: params.charIds,
+      mountedAssetIds: params.charIds,
+      paragraphs: [{ text: opening, source: 'user' }],
+    });
+
+    await get().refreshActiveBookData();
+    await get().openBook(book.id, false);
+    get().showToast(`已开启《${book.title}》`);
+    return book;
+  },
+
+  saveAsset: async (asset) => {
+    const saved = await repo.saveAsset(asset);
+    const assets = await repo.listAssets();
+    set({ assets });
+    return saved;
+  },
+
+  deleteAsset: async (assetId) => {
+    await repo.deleteAsset(assetId);
+    const [assets, books] = await Promise.all([repo.listAssets(), repo.listBooks()]);
+    set({ assets, books });
+    get().showToast('已删除资产');
+  },
+
+  importFromFile: async (file) => {
+    const res = await importLocalFile(file);
+    if (res.kind === 'echo-backup') {
+      await get().restoreBackupFile(res.file);
+      return;
+    }
+
+    if (res.kind === 'character') {
+      let avatarBlobId: string | undefined;
+      if (res.avatarBlob) {
+        avatarBlobId = await repo.putMediaBlob({
+          mimeType: res.avatarBlob.mimeType,
+          blob: res.avatarBlob.blob,
+        });
+      }
+      const charAsset: Asset = { ...res.asset, avatarBlobId };
+      await repo.saveAsset(charAsset);
+      if (res.embeddedWorldbook) {
+        await repo.saveAsset(res.embeddedWorldbook);
+      }
+      const assets = await repo.listAssets();
+      set({ assets, importSheetOpen: false });
+      get().showToast(
+        res.embeddedWorldbook
+          ? `已导入角色「${charAsset.name}」及内嵌世界书`
+          : `已导入角色卡「${charAsset.name}」`
+      );
+      return;
+    }
+
+    if (res.kind === 'worldbook' || res.kind === 'preset') {
+      await repo.saveAsset(res.asset);
+      const assets = await repo.listAssets();
+      set({ assets, importSheetOpen: false });
+      get().showToast(`已导入：${res.asset.name}`);
+      return;
+    }
+
+    if (res.kind === 'rules') {
+      for (const a of res.assets) await repo.saveAsset(a);
+      const assets = await repo.listAssets();
+      set({ assets, importSheetOpen: false });
+      get().showToast(`已导入 ${res.assets.length} 条正则规则`);
+      return;
+    }
+
+    if (res.kind === 'novel') {
+      const { settings } = get();
+      const { book } = await repo.createBookWithInitialParagraphs({
+        title: res.title,
+        genre: res.genre,
+        apiId: settings.defaultTextApiId,
+        imageApiId: settings.defaultImageApiId,
+        styleId: settings.defaultStyleId,
+        presentCharIds: [],
+        mountedAssetIds: [],
+        paragraphs: [],
+        initialChapters: res.chapters,
+      });
+      await get().refreshActiveBookData();
+      set({ focusBookId: book.id, importSheetOpen: false });
+      get().showToast(`已导入小说《${book.title}》（${res.chapters.length} 章）`);
+    }
+  },
+
+  importDemo: async (kind) => {
+    const { settings } = get();
+    if (kind === 'bundle') {
+      const now = Date.now();
+      const c1: Asset = {
+        ...buildDemoAsset('character'),
+        id: `c-shenyan-${now}`,
+      };
+      const c2: Asset = {
+        id: `c-lu-${now}`,
+        type: 'character',
+        name: '陆青盏',
+        tag: '角色卡 · v3 示例',
+        bio: '无名驿年轻掌柜，眉眼温润、袖沾松烟墨，账本里藏着不该存在的名字。',
+        avatarPresetId: 'c-lu',
+        characterData: {
+          spec: 'chara_card_v3',
+          description: '无名驿掌柜，年约二十五六，温润从容，袖口常沾松烟墨香。',
+          personality: '待客周到却话里藏锋，极善借寒暄试探来客虚实。',
+          scenario: '雨夜无名驿大堂，点着一盏昏黄羊角灯。',
+          first_mes: '客官还没歇下？夜深露重，我刚温了一壶陈年老白茶，不妨过来烤烤火。',
+          mes_example: '',
+          system_prompt: '',
+          post_history_instructions: '',
+          creator_notes: '不要过早暴露真实身份。',
+          appearancePrompt: 'young East Asian innkeeper in warm brown traditional robe, lantern glow, ink-stained sleeve, misty rain inn',
+        },
+        createdAt: now + 1,
+        updatedAt: now + 1,
+      };
+      const wb = buildDemoAsset('worldbook');
+      const pre = buildDemoAsset('preset');
+      const rule = buildDemoAsset('rule');
+
+      await Promise.all([
+        repo.saveAsset(c1),
+        repo.saveAsset(c2),
+        repo.saveAsset(wb),
+        repo.saveAsset(pre),
+        repo.saveAsset(rule),
+      ]);
+
+      const { book, nodes } = await repo.createBookWithInitialParagraphs({
+        title: '无名驿·雨夜',
+        genre: '古风悬疑',
+        worldview: '江南旧官道三岔口的孤驿，亥时三刻落锁，雨夜常有旧案回声。',
+        chapterTitle: '第一章 · 雨夜无名驿',
+        apiId: settings.defaultTextApiId,
+        imageApiId: settings.defaultImageApiId,
+        styleId: 'st-cinematic',
+        presentCharIds: [c1.id, c2.id],
+        mountedAssetIds: [c1.id, c2.id, wb.id, pre.id, rule.id],
+        paragraphs: [
+          {
+            text: '秋雨在亥时骤然变急，檐角坠下的水线几乎连成一道灰白的帘子。沈砚收起那把竹骨微裂的油纸伞，在门槛外抖落最后几滴冷水，才迈步进了无名驿的大堂。',
+            speaker: null,
+            source: 'import',
+          },
+          {
+            text: '「这么大的雨，客官竟是独行？二楼东侧还剩一间清净房，只是夜里风大，窗栓不大牢靠。」',
+            speaker: '陆青盏',
+            charId: c2.id,
+            source: 'import',
+          },
+          {
+            text: '沈砚没有立刻接房牌，只不动声色地接过粗陶茶盏。指腹掠过杯沿时，茶水已凉了大半——这茶不是刚沏的，倒像是早已备好、却一直没等来该喝它的人。',
+            speaker: null,
+            source: 'import',
+          },
+          {
+            text: '「二楼西厢灯还亮着。掌柜方才说今晚只我一人投宿，是我听岔了，还是楼上那位不算客人？」',
+            speaker: '沈砚',
+            charId: c1.id,
+            source: 'import',
+          },
+          {
+            text: '「那张字条是三日前失踪的徽州茶商留下的。沈大人若真要上楼……离亥时三刻，还剩一炷香。」',
+            speaker: '陆青盏',
+            charId: c2.id,
+            source: 'import',
+          },
+        ],
+      });
+
+      // Add a second variant on paragraph 3 to showcase `1/2` branch pill immediately
+      if (nodes[2]) {
+        await repo.addVariant(nodes[2].id, {
+          text: '沈砚忽然伸出两指，不轻不重地按住了柜台边缘摊开的蓝皮账册。纸页下方压着一角未干的朱砂印泥，陆青盏的笑意在灯影里微微一滞。',
+          speaker: null,
+          source: 'import',
+        });
+        // Reset activeVariantIdx to 0 so user sees `1/2`
+        const updated3 = await repo.listChapterNodes(book.id, book.activeChapterId);
+        const third = updated3.find((n) => n.id === nodes[2].id);
+        if (third) {
+          await repo.updateNode({ ...third, activeVariantIdx: 0 });
+        }
+      }
+
+      await repo.addMemory({
+        bookId: book.id,
+        chapterId: book.activeChapterId,
+        text: '沈砚察觉粗陶茶水早已微凉，蓝皮账册夹层残留未干朱砂印泥。',
+        active: true,
+        source: 'manual',
+      });
+      await repo.addMemory({
+        bookId: book.id,
+        chapterId: book.activeChapterId,
+        text: '徽州茶商三日前失踪，留下亥时三刻勿添茶字条，二楼西厢灯火仍亮。',
+        active: true,
+        source: 'manual',
+      });
+
+      const assets = await repo.listAssets();
+      set({ assets, importSheetOpen: false });
+      await get().refreshActiveBookData();
+      set({ focusBookId: book.id });
+      get().showToast('已导入《无名驿·雨夜》完整体验包');
+      return;
+    }
+
+    if (kind === 'novel') {
+      const { book } = await repo.createBookWithInitialParagraphs({
+        title: '雨落长街',
+        genre: '文艺悬疑',
+        chapterTitle: '第一章 · 青石板',
+        apiId: settings.defaultTextApiId,
+        imageApiId: settings.defaultImageApiId,
+        styleId: settings.defaultStyleId,
+        presentCharIds: [],
+        mountedAssetIds: [],
+        paragraphs: [
+          {
+            text: '长街尽头的路灯在细雨里晕开一圈淡黄的光，旧书店的木门轻轻响了一声，铜铃余韵落在潮湿的青石板上。',
+            source: 'import',
+          },
+        ],
+      });
+      await get().refreshActiveBookData();
+      set({ focusBookId: book.id, importSheetOpen: false });
+      get().showToast('已导入示例小说《雨落长街》');
+      return;
+    }
+
+    const asset = buildDemoAsset(kind);
+    await repo.saveAsset(asset);
+    const assets = await repo.listAssets();
+    set({ assets, importSheetOpen: false });
+    get().showToast(`已导入示例：${asset.name}`);
+  },
+
+  addMemory: async (text, source = 'manual') => {
+    const book = get().books.find((b) => b.id === get().activeBookId);
+    if (!book || !text.trim()) return;
+    await repo.addMemory({
+      bookId: book.id,
+      chapterId: book.activeChapterId,
+      text: text.trim(),
+      active: true,
+      source,
+    });
+    const activeMemories = await repo.listMemories(book.id);
+    set({ activeMemories });
+  },
+
+  toggleMemory: async (id) => {
+    const mem = get().activeMemories.find((m) => m.id === id);
+    if (!mem) return;
+    await repo.updateMemory({ ...mem, active: !mem.active });
+    set({
+      activeMemories: get().activeMemories.map((m) =>
+        m.id === id ? { ...m, active: !m.active } : m
+      ),
+    });
+  },
+
+  deleteMemory: async (id) => {
+    await repo.deleteMemory(id);
+    set({ activeMemories: get().activeMemories.filter((m) => m.id !== id) });
+  },
+
+  runAutoSummary: async (silent = false) => {
+    const { settings, books, activeBookId, activeNodes, assets, activeMemories } = get();
+    const book = books.find((b) => b.id === activeBookId);
+    if (!book) return;
+    const api = getEffectiveTextApi(settings, book);
+    if (!api) {
+      if (!silent) get().showToast('请先在 API 连接池配置文本模型');
+      return;
+    }
+    const ch = book.chapters.find((c) => c.id === book.activeChapterId);
+    const activePath = getActivePath(activeNodes, ch?.rootNodeId ?? null);
+    if (!activePath.length) {
+      if (!silent) get().showToast('当前章节暂无正文可提炼');
+      return;
+    }
+
+    try {
+      const mountedAssets = assets.filter((a) => book.mountedAssetIds.includes(a.id));
+      const composed = composeNarrativePrompt({
+        book,
+        chapterTitle: ch?.title,
+        activePath,
+        mountedAssets,
+        memories: activeMemories,
+        style: getEffectiveStyle(settings, book),
+        settings,
+        task: { type: 'auto_summary' },
+      });
+      const raw = await completeText(api, composed.messages, {
+        ...settings.params,
+        maxTokens: 320,
+        temp: 0.35,
+      });
+      const { visible } = extractThinkingFromStream(raw, settings.engine.foldCoT);
+      const lines = visible
+        .split('\n')
+        .map((l) => l.replace(/^[-*•\d.、\s]+/, '').trim())
+        .filter((l) => l.length >= 6)
+        .slice(0, 2);
+
+      for (const line of lines) {
+        await get().addMemory(line, 'auto_summary');
+      }
+      if (!silent) {
+        get().showToast(lines.length ? `已提炼 ${lines.length} 条剧情记忆` : '未提取到新线索');
+      }
+    } catch (err) {
+      if (!silent) {
+        get().showToast(`提炼失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  },
+
+  cycleNodeVariant: async (nodeId) => {
+    const node = get().activeNodes.find((n) => n.id === nodeId);
+    if (!node) return;
+    const meta = getNodeBranchMeta(get().activeNodes, node);
+
+    // Cycle variants first; if single variant but multiple timeline siblings, cycle sibling branch!
+    if (node.variants.length > 1) {
+      const nextIdx = (node.activeVariantIdx + 1) % node.variants.length;
+      const updated = await repo.updateNode({ ...node, activeVariantIdx: nextIdx });
+      set({
+        activeNodes: get().activeNodes.map((n) => (n.id === nodeId ? updated : n)),
+      });
+      get().showToast(`写法 ${nextIdx + 1}/${node.variants.length}`);
+    } else if (meta.siblingCount > 1) {
+      const nextSibId = meta.siblingIds[(meta.activeSiblingIdx + 1) % meta.siblingCount];
+      await get().switchNodeSibling(nodeId, nextSibId);
+    }
+  },
+
+  selectNodeVariant: async (nodeId, idx) => {
+    const node = get().activeNodes.find((n) => n.id === nodeId);
+    if (!node || idx < 0 || idx >= node.variants.length) return;
+    const updated = await repo.updateNode({ ...node, activeVariantIdx: idx });
+    set({
+      activeNodes: get().activeNodes.map((n) => (n.id === nodeId ? updated : n)),
+    });
+  },
+
+  switchNodeSibling: async (nodeId, targetSiblingId) => {
+    const node = get().activeNodes.find((n) => n.id === nodeId);
+    const book = get().books.find((b) => b.id === get().activeBookId);
+    if (!node || !book) return;
+    await repo.switchActiveSibling(book.id, book.activeChapterId, node.parentId, targetSiblingId);
+    await get().refreshActiveBookData();
+    const siblings = getNodeBranchMeta(get().activeNodes, node);
+    const idx = siblings.siblingIds.indexOf(targetSiblingId);
+    get().showToast(`已切换时间线分支 ${idx >= 0 ? idx + 1 : 1}/${siblings.siblingCount}`);
+  },
+
+  editNodeText: async (nodeId, text) => {
+    const node = get().activeNodes.find((n) => n.id === nodeId);
+    if (!node || !text.trim()) return;
+    const updated = await repo.updateVariant(nodeId, node.activeVariantIdx, {
+      text: text.trim(),
+    });
+    set({
+      activeNodes: get().activeNodes.map((n) => (n.id === nodeId ? updated : n)),
+    });
+    await get().refreshActiveBookData();
+    get().showToast('段落已更新');
+  },
+
+  deleteNodeFromPath: async (nodeId) => {
+    const { activeNodes, books, activeBookId } = get();
+    const book = books.find((b) => b.id === activeBookId);
+    const target = activeNodes.find((n) => n.id === nodeId);
+    if (!book || !target) return;
+
+    // Re-link parent -> target.activeChildId cleanly so story tree stays intact
+    const nextChild = target.activeChildId;
+    if (target.parentId) {
+      const parent = activeNodes.find((n) => n.id === target.parentId);
+      if (parent) {
+        await repo.updateNode({ ...parent, activeChildId: nextChild });
+      }
+    } else {
+      const updatedChapters = book.chapters.map((c) =>
+        c.id === book.activeChapterId ? { ...c, rootNodeId: nextChild } : c
+      );
+      await repo.saveBook({ ...book, chapters: updatedChapters });
+    }
+    if (nextChild) {
+      const child = activeNodes.find((n) => n.id === nextChild);
+      if (child) {
+        await repo.updateNode({ ...child, parentId: target.parentId });
+      }
+    }
+    await get().refreshActiveBookData();
+    get().showToast('已移除该段落');
+  },
+
+  abortStream: () => {
+    activeStreamAbort?.abort();
+    activeStreamAbort = null;
+  },
+
+  clearStreamError: () => {
+    set({ stream: { ...get().stream, error: null } });
+  },
+
+  runContinue: async (directorInstruction) => {
+    const { settings, books, activeBookId, activeNodes, assets, activeMemories } = get();
+    const book = books.find((b) => b.id === activeBookId);
+    if (!book) return;
+
+    const api = getEffectiveTextApi(settings, book);
+    if (!api) {
+      set({
+        stream: {
+          ...INITIAL_STREAM,
+          error: '尚未配置文本模型 API，请先添加并选择可用的模型连接。',
+          lastRetryPayload: { mode: 'continue', directorInstruction },
+        },
+      });
+      return;
+    }
+
+    const ch = book.chapters.find((c) => c.id === book.activeChapterId);
+    const activePath = getActivePath(activeNodes, ch?.rootNodeId ?? null);
+    const mountedAssets = assets.filter((a) => book.mountedAssetIds.includes(a.id));
+    const style = getEffectiveStyle(settings, book);
+
+    const composed = composeNarrativePrompt({
+      book,
+      chapterTitle: ch?.title,
+      activePath,
+      mountedAssets,
+      memories: activeMemories,
+      style,
+      settings,
+      task: { type: 'continue', directorInstruction },
+    });
+
+    activeStreamAbort?.abort();
+    const controller = new AbortController();
+    activeStreamAbort = controller;
+
+    set({
+      stream: {
+        active: true,
+        mode: 'continue',
+        targetNodeId: null,
+        visibleText: '',
+        thinkingText: '',
+        inThinking: false,
+        error: null,
+        lastRetryPayload: { mode: 'continue', directorInstruction },
+      },
+    });
+
+    let rawAcc = '';
+    let extraThinking = '';
+
+    try {
+      await streamTextCompletion({
+        api,
+        messages: composed.messages,
+        params: settings.params,
+        isAdult: settings.isAdult,
+        signal: controller.signal,
+        callbacks: {
+          onThinkingDelta: (td) => {
+            extraThinking += td;
+            set((s) => ({
+              stream: {
+                ...s.stream,
+                thinkingText: extraThinking,
+                inThinking: s.stream.visibleText.length === 0,
+              },
+            }));
+          },
+          onDelta: (delta) => {
+            rawAcc += delta;
+            const split = extractThinkingFromStream(rawAcc, settings.engine.foldCoT);
+            const cleaned = applyRegexRules(
+              stripImplicitTagsForDisplay(split.visible),
+              composed.outputRules,
+              'ai_output',
+              composed.macroCtx
+            );
+            const combinedThinking = [extraThinking, split.thinking].filter(Boolean).join('\n');
+            set((s) => ({
+              stream: {
+                ...s.stream,
+                visibleText: cleaned,
+                thinkingText: combinedThinking,
+                inThinking: split.inThinking,
+              },
+            }));
+          },
+        },
+      });
+
+      const split = extractThinkingFromStream(rawAcc, settings.engine.foldCoT);
+      const regexed = applyRegexRules(
+        split.visible,
+        composed.outputRules,
+        'ai_output',
+        composed.macroCtx
+      );
+      const paragraphs = parseMultiParagraphOutput(regexed, mountedAssets);
+      const combinedThinking = [extraThinking, split.thinking].filter(Boolean).join('\n') || undefined;
+
+      if (!paragraphs.length) {
+        throw new Error('模型未返回有效正文内容');
+      }
+
+      let tailId: string | null = activePath.length ? activePath[activePath.length - 1].id : null;
+      for (let i = 0; i < paragraphs.length; i++) {
+        const p = paragraphs[i];
+        const appended = await repo.appendNodeToChapter({
+          bookId: book.id,
+          chapterId: book.activeChapterId,
+          afterNodeId: tailId,
+          text: p.text,
+          speaker: p.speaker,
+          charId: p.charId,
+          mood: p.mood,
+          rawThinking: i === 0 ? combinedThinking : undefined,
+          source: 'ai',
+        });
+        tailId = appended.node.id;
+      }
+
+      await get().refreshActiveBookData();
+      set({ stream: INITIAL_STREAM });
+
+      // Optional background auto-summary every 6 paragraphs
+      if (settings.engine.autoSummary && (activePath.length + paragraphs.length) % 6 === 0) {
+        get().runAutoSummary(true).catch(() => {});
+      }
+    } catch (err) {
+      if (controller.signal.aborted) {
+        // Keep whatever partial text arrived if meaningful, or simply cancel cleanly
+        const partial = get().stream.visibleText.trim();
+        if (partial.length >= 12) {
+          const tailId = activePath.length ? activePath[activePath.length - 1].id : null;
+          const paragraphs = parseMultiParagraphOutput(partial, mountedAssets);
+          let curTail = tailId;
+          for (const p of paragraphs) {
+            const res = await repo.appendNodeToChapter({
+              bookId: book.id,
+              chapterId: book.activeChapterId,
+              afterNodeId: curTail,
+              text: p.text,
+              speaker: p.speaker,
+              charId: p.charId,
+              source: 'ai',
+            });
+            curTail = res.node.id;
+          }
+          await get().refreshActiveBookData();
+          get().showToast('已中止并保留已生成段落');
+        } else {
+          get().showToast('已停止生成');
+        }
+        set({ stream: INITIAL_STREAM });
+        return;
+      }
+      set((s) => ({
+        stream: {
+          ...s.stream,
+          active: false,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      }));
+    } finally {
+      if (activeStreamAbort === controller) activeStreamAbort = null;
+    }
+  },
+
+  runRewriteNode: async (nodeId, instruction) => {
+    const { settings, books, activeBookId, activeNodes, assets, activeMemories } = get();
+    const book = books.find((b) => b.id === activeBookId);
+    if (!book) return;
+    const api = getEffectiveTextApi(settings, book);
+    if (!api) {
+      set({
+        stream: {
+          ...INITIAL_STREAM,
+          error: '尚未配置文本模型 API，请先添加可用连接后再换写。',
+          lastRetryPayload: { mode: 'rewrite', targetNodeId: nodeId },
+        },
+      });
+      return;
+    }
+
+    const ch = book.chapters.find((c) => c.id === book.activeChapterId);
+    const activePath = getActivePath(activeNodes, ch?.rootNodeId ?? null);
+    const mountedAssets = assets.filter((a) => book.mountedAssetIds.includes(a.id));
+    const style = getEffectiveStyle(settings, book);
+
+    const composed = composeNarrativePrompt({
+      book,
+      chapterTitle: ch?.title,
+      activePath,
+      mountedAssets,
+      memories: activeMemories,
+      style,
+      settings,
+      task: { type: 'rewrite', targetNodeId: nodeId, instruction },
+    });
+
+    activeStreamAbort?.abort();
+    const controller = new AbortController();
+    activeStreamAbort = controller;
+
+    set({
+      stream: {
+        active: true,
+        mode: 'rewrite',
+        targetNodeId: nodeId,
+        visibleText: '',
+        thinkingText: '',
+        inThinking: false,
+        error: null,
+        lastRetryPayload: { mode: 'rewrite', targetNodeId: nodeId },
+      },
+    });
+
+    let rawAcc = '';
+    let extraThinking = '';
+
+    try {
+      await streamTextCompletion({
+        api,
+        messages: composed.messages,
+        params: settings.params,
+        isAdult: settings.isAdult,
+        signal: controller.signal,
+        callbacks: {
+          onThinkingDelta: (td) => {
+            extraThinking += td;
+          },
+          onDelta: (delta) => {
+            rawAcc += delta;
+            const split = extractThinkingFromStream(rawAcc, settings.engine.foldCoT);
+            const cleaned = applyRegexRules(
+              stripImplicitTagsForDisplay(split.visible),
+              composed.outputRules,
+              'ai_output',
+              composed.macroCtx
+            );
+            set((s) => ({
+              stream: {
+                ...s.stream,
+                visibleText: cleaned,
+                thinkingText: [extraThinking, split.thinking].filter(Boolean).join('\n'),
+                inThinking: split.inThinking,
+              },
+            }));
+          },
+        },
+      });
+
+      const split = extractThinkingFromStream(rawAcc, settings.engine.foldCoT);
+      const regexed = applyRegexRules(
+        split.visible,
+        composed.outputRules,
+        'ai_output',
+        composed.macroCtx
+      );
+      const parsed = parseMultiParagraphOutput(regexed, mountedAssets);
+      const mergedText = parsed.map((p) => p.text).join('\n');
+      if (!mergedText) throw new Error('模型未返回有效换写内容');
+
+      const first = parsed[0];
+      await repo.addVariant(nodeId, {
+        text: mergedText,
+        speaker: first?.speaker ?? null,
+        charId: first?.charId ?? null,
+        mood: first?.mood,
+        rawThinking: [extraThinking, split.thinking].filter(Boolean).join('\n') || undefined,
+        source: 'ai',
+      });
+
+      await get().refreshActiveBookData();
+      set({ stream: INITIAL_STREAM });
+      get().showToast(`已按「${style.name}」新增换写版本`);
+    } catch (err) {
+      if (controller.signal.aborted) {
+        set({ stream: INITIAL_STREAM });
+        get().showToast('已停止换写');
+        return;
+      }
+      set((s) => ({
+        stream: {
+          ...s.stream,
+          active: false,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      }));
+    } finally {
+      if (activeStreamAbort === controller) activeStreamAbort = null;
+    }
+  },
+
+  runForkBranchNode: async (nodeId, instruction) => {
+    const { settings, books, activeBookId, activeNodes, assets, activeMemories } = get();
+    const book = books.find((b) => b.id === activeBookId);
+    if (!book) return;
+    const api = getEffectiveTextApi(settings, book);
+    if (!api) {
+      set({
+        stream: {
+          ...INITIAL_STREAM,
+          error: '尚未配置文本模型 API，请先添加可用连接后再分叉剧情。',
+          lastRetryPayload: { mode: 'branch', targetNodeId: nodeId },
+        },
+      });
+      return;
+    }
+
+    const ch = book.chapters.find((c) => c.id === book.activeChapterId);
+    const activePath = getActivePath(activeNodes, ch?.rootNodeId ?? null);
+    const mountedAssets = assets.filter((a) => book.mountedAssetIds.includes(a.id));
+    const style = getEffectiveStyle(settings, book);
+
+    const composed = composeNarrativePrompt({
+      book,
+      chapterTitle: ch?.title,
+      activePath,
+      mountedAssets,
+      memories: activeMemories,
+      style,
+      settings,
+      task: { type: 'branch', targetNodeId: nodeId, instruction },
+    });
+
+    activeStreamAbort?.abort();
+    const controller = new AbortController();
+    activeStreamAbort = controller;
+
+    set({
+      stream: {
+        active: true,
+        mode: 'branch',
+        targetNodeId: nodeId,
+        visibleText: '',
+        thinkingText: '',
+        inThinking: false,
+        error: null,
+        lastRetryPayload: { mode: 'branch', targetNodeId: nodeId },
+      },
+    });
+
+    let rawAcc = '';
+    let extraThinking = '';
+
+    try {
+      await streamTextCompletion({
+        api,
+        messages: composed.messages,
+        params: { ...settings.params, temp: Math.min(1.4, settings.params.temp + 0.12) },
+        isAdult: settings.isAdult,
+        signal: controller.signal,
+        callbacks: {
+          onThinkingDelta: (td) => {
+            extraThinking += td;
+          },
+          onDelta: (delta) => {
+            rawAcc += delta;
+            const split = extractThinkingFromStream(rawAcc, settings.engine.foldCoT);
+            const cleaned = applyRegexRules(
+              stripImplicitTagsForDisplay(split.visible),
+              composed.outputRules,
+              'ai_output',
+              composed.macroCtx
+            );
+            set((s) => ({
+              stream: {
+                ...s.stream,
+                visibleText: cleaned,
+                thinkingText: [extraThinking, split.thinking].filter(Boolean).join('\n'),
+                inThinking: split.inThinking,
+              },
+            }));
+          },
+        },
+      });
+
+      const split = extractThinkingFromStream(rawAcc, settings.engine.foldCoT);
+      const regexed = applyRegexRules(
+        split.visible,
+        composed.outputRules,
+        'ai_output',
+        composed.macroCtx
+      );
+      const paragraphs = parseMultiParagraphOutput(regexed, mountedAssets);
+      if (!paragraphs.length) throw new Error('模型未返回有效分支剧情');
+
+      const first = paragraphs[0];
+      const forked = await repo.forkBranchAtNode(nodeId, {
+        text: first.text,
+        speaker: first.speaker,
+        charId: first.charId,
+        mood: first.mood,
+        rawThinking: [extraThinking, split.thinking].filter(Boolean).join('\n') || undefined,
+        source: 'ai',
+      });
+
+      let tailId = forked.node.id;
+      for (let i = 1; i < paragraphs.length; i++) {
+        const p = paragraphs[i];
+        const next = await repo.appendNodeToChapter({
+          bookId: book.id,
+          chapterId: book.activeChapterId,
+          afterNodeId: tailId,
+          text: p.text,
+          speaker: p.speaker,
+          charId: p.charId,
+          mood: p.mood,
+          source: 'ai',
+        });
+        tailId = next.node.id;
+      }
+
+      await get().refreshActiveBookData();
+      set({ stream: INITIAL_STREAM });
+      get().showToast('已开辟平行时间线分支');
+    } catch (err) {
+      if (controller.signal.aborted) {
+        set({ stream: INITIAL_STREAM });
+        get().showToast('已停止分叉');
+        return;
+      }
+      set((s) => ({
+        stream: {
+          ...s.stream,
+          active: false,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      }));
+    } finally {
+      if (activeStreamAbort === controller) activeStreamAbort = null;
+    }
+  },
+
+  retryLastStream: async () => {
+    const payload = get().stream.lastRetryPayload;
+    if (!payload) return;
+    if (payload.mode === 'continue') {
+      await get().runContinue(payload.directorInstruction);
+    } else if (payload.mode === 'rewrite' && payload.targetNodeId) {
+      await get().runRewriteNode(payload.targetNodeId);
+    } else if (payload.mode === 'branch' && payload.targetNodeId) {
+      await get().runForkBranchNode(payload.targetNodeId);
+    }
+  },
+
+  generateNodeIllustration: async (nodeId) => {
+    const { settings, books, activeBookId, activeNodes, assets } = get();
+    const book = books.find((b) => b.id === activeBookId);
+    const node = activeNodes.find((n) => n.id === nodeId);
+    if (!book || !node) return;
+
+    const imgApi =
+      (book.imageApiId ? settings.imageApis.find((a) => a.id === book.imageApiId) : null) ??
+      (settings.defaultImageApiId
+        ? settings.imageApis.find((a) => a.id === settings.defaultImageApiId)
+        : null) ??
+      settings.imageApis[0] ??
+      null;
+
+    if (!imgApi) {
+      set({
+        illustrationError: {
+          nodeId,
+          message: '尚未配置生图模型 API，请先前往「API 连接池 → 生图模型」添加连接。',
+        },
+      });
+      return;
+    }
+
+    const activeVariant = getActiveVariant(node);
+    const style = getEffectiveStyle(settings, book);
+    const mountedChars = assets.filter(
+      (a) => a.type === 'character' && book.mountedAssetIds.includes(a.id)
+    );
+    const prompt = buildIllustrationPrompt({
+      paragraphText: activeVariant.text,
+      bookTitle: book.title,
+      genre: book.genre,
+      styleName: style.name,
+      characters: mountedChars,
+    });
+
+    set({
+      illustratingNodeId: nodeId,
+      illustratingStage: '正在构思画面与构图…',
+      illustrationError: null,
+    });
+
+    try {
+      const result = await generateIllustration({
+        api: imgApi,
+        prompt,
+        onStage: (stage) => set({ illustratingStage: stage }),
+      });
+
+      const blobId = await repo.putMediaBlob({
+        mimeType: result.mimeType,
+        blob: result.blob,
+        prompt: result.prompt,
+        modelName: imgApi.name,
+      });
+
+      const updated = await repo.updateVariant(node.id, node.activeVariantIdx, {
+        illustrationBlobId: blobId,
+        illustrationModel: imgApi.name,
+        illustrationPrompt: result.prompt,
+      });
+
+      set({
+        activeNodes: get().activeNodes.map((n) => (n.id === nodeId ? updated : n)),
+        illustratingNodeId: null,
+        illustratingStage: '',
+      });
+      get().showToast(`已生成氛围插画 · ${imgApi.name}`);
+    } catch (err) {
+      set({
+        illustratingNodeId: null,
+        illustratingStage: '',
+        illustrationError: {
+          nodeId,
+          message: err instanceof Error ? err.message : String(err),
+        },
+      });
+    }
+  },
+
+  enterTheater: (startIdx = 0) =>
+    set({ theaterOpen: true, theaterIdx: startIdx, theaterAuto: false }),
+  exitTheater: () => set({ theaterOpen: false, theaterAuto: false }),
+  setTheaterIdx: (idx) => set({ theaterIdx: idx }),
+  setTheaterAuto: (auto) => set({ theaterAuto: auto }),
+
+  openTavern: (charId = null, quote = null) =>
+    set({ tavernOpen: true, tavernCharId: charId, tavernQuote: quote }),
+  closeTavern: () => set({ tavernOpen: false, tavernQuote: null }),
+
+  compileTavernToStory: async (charId, messages) => {
+    const { settings, books, activeBookId, activeNodes, assets, activeMemories } = get();
+    const book = books.find((b) => b.id === activeBookId);
+    if (!book) return;
+
+    const charAsset =
+      assets.find((a) => a.id === charId) ?? {
+        id: charId,
+        type: 'character' as const,
+        name: '幕后角色',
+        tag: '临时角色',
+        bio: '',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+
+    const ch = book.chapters.find((c) => c.id === book.activeChapterId);
+    const activePath = getActivePath(activeNodes, ch?.rootNodeId ?? null);
+    const api = getEffectiveTextApi(settings, book);
+    const style = getEffectiveStyle(settings, book);
+    const mountedAssets = assets.filter((a) => book.mountedAssetIds.includes(a.id));
+
+    if (!api) {
+      // Offline graceful compile fallback: directly convert dialogue transcript into clean novel paragraphs
+      const tailId = activePath.length ? activePath[activePath.length - 1].id : null;
+      const summary = messages
+        .slice(-4)
+        .map((m) => (m.role === 'ai' ? `「${m.text}」` : m.text))
+        .join('\n');
+      await repo.appendNodeToChapter({
+        bookId: book.id,
+        chapterId: book.activeChapterId,
+        afterNodeId: tailId,
+        text: summary || `与${charAsset.name}低语片刻，新的线索悄然浮现。`,
+        speaker: charAsset.name,
+        charId: assets.some((a) => a.id === charId) ? charId : null,
+        source: 'tavern_compile',
+      });
+      await get().refreshActiveBookData();
+      set({ tavernOpen: false });
+      get().showToast('未配模型，已直接将对话摘录写入正文');
+      return;
+    }
+
+    const composed = composeNarrativePrompt({
+      book,
+      chapterTitle: ch?.title,
+      activePath,
+      mountedAssets,
+      memories: activeMemories,
+      style,
+      settings,
+      task: { type: 'tavern_compile', character: charAsset, tavernHistory: messages },
+    });
+
+    set({
+      tavernOpen: false,
+      stream: {
+        active: true,
+        mode: 'compile',
+        targetNodeId: null,
+        visibleText: '',
+        thinkingText: '',
+        inThinking: false,
+        error: null,
+        lastRetryPayload: null,
+      },
+    });
+
+    let rawAcc = '';
+    try {
+      await streamTextCompletion({
+        api,
+        messages: composed.messages,
+        params: settings.params,
+        isAdult: settings.isAdult,
+        callbacks: {
+          onDelta: (delta) => {
+            rawAcc += delta;
+            const split = extractThinkingFromStream(rawAcc, settings.engine.foldCoT);
+            const cleaned = applyRegexRules(
+              stripImplicitTagsForDisplay(split.visible),
+              composed.outputRules,
+              'ai_output',
+              composed.macroCtx
+            );
+            set((s) => ({ stream: { ...s.stream, visibleText: cleaned } }));
+          },
+        },
+      });
+
+      const split = extractThinkingFromStream(rawAcc, settings.engine.foldCoT);
+      const regexed = applyRegexRules(
+        split.visible,
+        composed.outputRules,
+        'ai_output',
+        composed.macroCtx
+      );
+      const paragraphs = parseMultiParagraphOutput(regexed, mountedAssets);
+      let tailId: string | null = activePath.length ? activePath[activePath.length - 1].id : null;
+      for (const p of paragraphs) {
+        const res = await repo.appendNodeToChapter({
+          bookId: book.id,
+          chapterId: book.activeChapterId,
+          afterNodeId: tailId,
+          text: p.text,
+          speaker: p.speaker,
+          charId: p.charId,
+          mood: p.mood,
+          source: 'tavern_compile',
+        });
+        tailId = res.node.id;
+      }
+
+      await get().refreshActiveBookData();
+      set({ stream: INITIAL_STREAM });
+      get().showToast('已一键成章并融入主线');
+
+      if (book.tavernCompat.syncChatMemory && paragraphs.length) {
+        const snippet = paragraphs[0].text.slice(0, 42);
+        await get().addMemory(`酒馆回流（${charAsset.name}）：${snippet}…`, 'tavern_sync');
+      }
+    } catch (err) {
+      set((s) => ({
+        stream: {
+          ...s.stream,
+          active: false,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      }));
+    }
+  },
+
+  exportBook: async (bookId, fmt, scope) => {
+    const out = await repo.exportBookData(bookId, fmt, scope);
+    await saveOrShareFile(out.filename, out.blob, out.mimeType);
+    get().showToast(`已导出 ${out.filename}`);
+  },
+
+  exportFullBackup: async (redactApiKeys, includeMedia) => {
+    const out = await repo.exportFullBackup({ redactApiKeys, includeMedia });
+    await saveOrShareFile(out.filename, out.blob, out.mimeType);
+    get().showToast(`已导出 ${out.filename}`);
+  },
+
+  restoreBackupFile: async (file) => {
+    const res = await repo.restoreFullBackupFromFile(file);
+    await get().bootstrap();
+    set({ screen: 'home', importSheetOpen: false });
+    get().showToast(`已恢复 ${res.booksCount} 本书与 ${res.assetsCount} 项资产`);
+  },
+
+  clearAllLocalData: async () => {
+    await repo.clearAllData();
+    await get().bootstrap();
+    set({ screen: 'home', theaterOpen: false, tavernOpen: false });
+    get().showToast('已清空所有本地数据');
+  },
+}));
+
+export function getBookWordCount(stats: Record<string, BookStatSummary>, bookId: string): number {
+  return stats[bookId]?.words ?? 0;
+}
+
+export function createQuickCharacterAsset(name: string, bio: string): Asset {
+  const now = Date.now();
+  return {
+    id: makeId('c'),
+    type: 'character',
+    name: name.trim(),
+    tag: '角色卡 · 自建',
+    bio: bio.trim() || '自定义角色。',
+    characterData: {
+      spec: 'chara_card_v3',
+      description: bio.trim(),
+      personality: '',
+      scenario: '',
+      first_mes: '',
+      mes_example: '',
+      system_prompt: '',
+      post_history_instructions: '',
+      creator_notes: '',
+    },
+    createdAt: now,
+    updatedAt: now,
+  };
+}
