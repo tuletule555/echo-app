@@ -127,18 +127,26 @@ export const AvatarCircle: React.FC<{
 );
 
 export const IllustrationCard: React.FC<{
-  blobId: string;
+  blobId?: string;
+  remoteUrl?: string;
   title: string;
   modelName?: string;
   onPreview?: (url: string) => void;
-}> = ({ blobId, title, modelName, onPreview }) => {
-  const url = useMediaBlobUrl(blobId);
+}> = ({ blobId, remoteUrl, title, modelName, onPreview }) => {
+  const blobUrl = useMediaBlobUrl(blobId);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  const src = blobUrl || remoteUrl || null;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [src]);
 
   return (
     <div
       onClick={(e) => {
         e.stopPropagation();
-        if (url && onPreview) onPreview(url);
+        if (src && !imgFailed && onPreview) onPreview(src);
       }}
       style={{
         marginTop: 10,
@@ -146,15 +154,39 @@ export const IllustrationCard: React.FC<{
         overflow: 'hidden',
         border: '0.5px solid var(--border-subtle)',
         background: 'var(--card-bg)',
-        cursor: url ? 'zoom-in' : 'default',
+        cursor: src && !imgFailed ? 'zoom-in' : 'default',
       }}
     >
-      {url ? (
+      {src && !imgFailed ? (
         <img
-          src={url}
+          src={src}
           alt={`氛围插画 · ${title}`}
-          style={{ width: '100%', maxHeight: 240, objectFit: 'cover', display: 'block' }}
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          onError={() => setImgFailed(true)}
+          style={{ width: '100%', maxHeight: 280, objectFit: 'cover', display: 'block' }}
         />
+      ) : imgFailed && remoteUrl ? (
+        <div
+          style={{
+            padding: '16px 14px',
+            textAlign: 'center',
+            fontFamily: 'var(--font-sans)',
+            fontSize: 12,
+            color: 'var(--ink-muted)',
+          }}
+        >
+          <div>图片链接暂无法内嵌加载</div>
+          <a
+            href={remoteUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            style={{ color: 'var(--accent)', fontWeight: 500, display: 'inline-block', marginTop: 6 }}
+          >
+            在新窗口打开原图 ↗
+          </a>
+        </div>
       ) : (
         <div className="shimmer-box" style={{ height: 132 }} />
       )}
@@ -170,7 +202,7 @@ export const IllustrationCard: React.FC<{
         }}
       >
         <span>氛围插画 · {title}</span>
-        <span>{modelName || '本地插画'}</span>
+        <span>{modelName || (blobId ? '本地插画' : '远端插画')}</span>
       </div>
     </div>
   );

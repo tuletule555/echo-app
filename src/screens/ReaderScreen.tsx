@@ -9,15 +9,14 @@ import {
 } from '@/core/narrative/storyTree';
 import { useStreamingTypewriter } from '@/hooks/useTypewriter';
 import { IllustrationCard } from '@/components/Avatar';
+import { AutoGrowComposer } from '@/components/AutoGrowComposer';
 import { BottomSheet } from '@/components/BottomSheet';
 import {
   IconAdvance,
-  IconClose,
-  IconCycle,
+  IconMore,
   IconRewind,
   IconRewrite,
   IconSettings,
-  IconSparkles,
 } from '@/components/Icons';
 
 export const ReaderScreen: React.FC = () => {
@@ -27,6 +26,7 @@ export const ReaderScreen: React.FC = () => {
   const activeNodes = useEchoStore((s) => s.activeNodes);
   const stream = useEchoStore((s) => s.stream);
   const choicesLoading = useEchoStore((s) => s.choicesLoading);
+  const directorDraftLoading = useEchoStore((s) => s.directorDraftLoading);
   const illustratingNodeId = useEchoStore((s) => s.illustratingNodeId);
   const illustratingStage = useEchoStore((s) => s.illustratingStage);
   const illustrationError = useEchoStore((s) => s.illustrationError);
@@ -43,6 +43,7 @@ export const ReaderScreen: React.FC = () => {
   const runForkBranchNode = useEchoStore((s) => s.runForkBranchNode);
   const rewindToNode = useEchoStore((s) => s.rewindToNode);
   const generateChoices = useEchoStore((s) => s.generateChoices);
+  const generateDirectorInstruction = useEchoStore((s) => s.generateDirectorInstruction);
   const clearChoices = useEchoStore((s) => s.clearChoices);
   const retryLastStream = useEchoStore((s) => s.retryLastStream);
   const clearStreamError = useEchoStore((s) => s.clearStreamError);
@@ -55,6 +56,7 @@ export const ReaderScreen: React.FC = () => {
   const openConfirm = useEchoStore((s) => s.openConfirm);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [expandedTurnKey, setExpandedTurnKey] = useState<string | null>(null);
   const [directorInput, setDirectorInput] = useState('');
   const [showThinking, setShowThinking] = useState(false);
 
@@ -70,6 +72,7 @@ export const ReaderScreen: React.FC = () => {
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const lastScrolledKeyRef = useRef<string>('');
 
   const book = books.find((b) => b.id === activeBookId);
   const activeChapter = book
@@ -85,6 +88,26 @@ export const ReaderScreen: React.FC = () => {
 
   // Smooth character-by-character typewriter for live streaming text
   const typedStreamText = useStreamingTypewriter(stream.visibleText, stream.active);
+
+  // Always land at the bottom when opening a book or switching chapters
+  useEffect(() => {
+    if (!book || !activeChapter || activePath.length === 0) return;
+    const key = `${book.id}:${activeChapter.id}`;
+    if (lastScrolledKeyRef.current === key) return;
+    lastScrolledKeyRef.current = key;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        if (scrollRef.current) {
+          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [book?.id, activeChapter?.id, activePath.length]);
 
   // Keep canvas scrolled gently toward the bottom as typed text grows
   useEffect(() => {
@@ -134,15 +157,43 @@ export const ReaderScreen: React.FC = () => {
 
   const choices = book.currentChoices ?? [];
 
+  const scrollToBottomSoon = () => {
+    requestAnimationFrame(() => {
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }
+    });
+  };
+
   const handleContinueSubmit = async () => {
     if (stream.active) {
       abortStream();
       return;
     }
-    const dir = directorInput.trim() || undefined;
+    const dir = directorInput.trim();
     setDirectorInput('');
     setSelectedNodeId(null);
-    await runContinue(dir);
+    setExpandedTurnKey(null);
+    scrollToBottomSoon();
+    if (dir) {
+      await runContinue(dir, { appendUserBubble: true });
+    } else {
+      await runContinue();
+    }
+  };
+
+  const handleSelectChoice = async (opt: string) => {
+    setSelectedNodeId(null);
+    setExpandedTurnKey(null);
+    scrollToBottomSoon();
+    await runContinue(opt, { appendUserBubble: true });
+  };
+
+  const handleGenerateDraft = async () => {
+    const draft = await generateDirectorInstruction();
+    if (draft) {
+      setDirectorInput(draft);
+    }
   };
 
   return (
@@ -172,6 +223,7 @@ export const ReaderScreen: React.FC = () => {
           backdropFilter: 'blur(16px)',
           WebkitBackdropFilter: 'blur(16px)',
           zIndex: 20,
+          flexShrink: 0,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
@@ -257,11 +309,12 @@ export const ReaderScreen: React.FC = () => {
         className="no-scroll"
         onClick={() => {
           if (selectedNodeId) setSelectedNodeId(null);
+          if (expandedTurnKey) setExpandedTurnKey(null);
         }}
         style={{
           flex: 1,
           overflowY: 'auto',
-          padding: '20px 22px calc(52px + var(--safe-bottom))',
+          padding: '20px 22px 26px',
         }}
       >
         <div
@@ -282,7 +335,7 @@ export const ReaderScreen: React.FC = () => {
           </h2>
         </div>
 
-        {/* Active StoryTree Turns with Subtle Distinction & Per-Turn Icon Bar */}
+        {/* Active StoryTree Turns with Subtle Distinction & Immersive "..." Icon Menu */}
         <div
           className="serif"
           style={{
@@ -300,13 +353,14 @@ export const ReaderScreen: React.FC = () => {
                 lineHeight: 1.7,
               }}
             >
-              本章尚未落笔。可以在下方输入一句导演指令，或直接轻点「续写 →」开启正文。
+              本章尚未落笔。可以在底部输入剧情动作、点「续写指令」，或直接轻点「续写」开启正文。
             </div>
           )}
 
           {turnGroups.map((group, turnIdx) => {
             const isLastTurn = turnIdx === turnGroups.length - 1;
-            const isUserDialogueTurn = turnIdx > 0 && group.source === 'user';
+            const isUserTurn = turnIdx > 0 && group.source === 'user';
+            const menuOpen = expandedTurnKey === group.key;
 
             return (
               <div key={group.key} className="turn-block">
@@ -319,12 +373,16 @@ export const ReaderScreen: React.FC = () => {
                       stream.active && stream.mode === 'rewrite' && stream.targetNodeId === node.id;
                     const isIllustratingThis = illustratingNodeId === node.id;
                     const hasIllError = illustrationError?.nodeId === node.id;
+                    const hasIllustration = Boolean(
+                      active.illustrationBlobId || active.illustrationUrl
+                    );
 
                     return (
                       <div
                         key={node.id}
                         onClick={(e) => {
                           e.stopPropagation();
+                          setExpandedTurnKey(null);
                           setSelectedNodeId((prev) => (prev === node.id ? null : node.id));
                         }}
                         className={`prose-para ${isSelected ? 'selected' : ''}`}
@@ -344,13 +402,19 @@ export const ReaderScreen: React.FC = () => {
                           </button>
                         )}
 
-                        {isUserDialogueTurn ? (
-                          <div className="turn-user-quote">
-                            {active.speaker ? `${active.speaker}：` : ''}
+                        {isUserTurn ? (
+                          <div
+                            className="turn-user-quote serif"
+                            style={{
+                              fontSize: '0.96em',
+                              color: 'var(--rd-ink)',
+                              whiteSpace: 'pre-wrap',
+                            }}
+                          >
                             {active.text}
                           </div>
                         ) : (
-                          <span>{active.text}</span>
+                          <span style={{ whiteSpace: 'pre-wrap' }}>{active.text}</span>
                         )}
 
                         {isRewritingThis && (
@@ -420,9 +484,10 @@ export const ReaderScreen: React.FC = () => {
                           </div>
                         )}
 
-                        {active.illustrationBlobId && !isIllustratingThis && (
+                        {hasIllustration && !isIllustratingThis && (
                           <IllustrationCard
                             blobId={active.illustrationBlobId}
+                            remoteUrl={active.illustrationUrl}
                             title={book.title}
                             modelName={active.illustrationModel}
                             onPreview={(url) => setLightboxUrl(url)}
@@ -433,57 +498,77 @@ export const ReaderScreen: React.FC = () => {
                   })}
                 </div>
 
-                {/* Per-Turn Action Icon Bar: 重写 / 推进 / 回到这里 (hidden on the last turn) */}
+                {/* Ultra-Immersive Per-Turn "..." -> Icon-Only Action Tray */}
                 {!stream.active && (
-                  <div className="turn-actions" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      className="turn-action-btn tactile"
-                      title="重新生成这一段"
-                      onClick={() => {
-                        setSelectedNodeId(null);
-                        runRewriteTurn(group.firstNode.id, group.lastNode.id);
-                      }}
-                    >
-                      <IconRewrite size={12.5} />
-                      <span>重写</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="turn-action-btn tactile"
-                      title={isLastTurn ? '继续推进剧情' : '从这一段之后继续推进'}
-                      onClick={() => {
-                        setSelectedNodeId(null);
-                        if (isLastTurn) {
-                          runContinue();
-                        } else {
-                          runContinue(undefined, { afterNodeId: group.lastNode.id });
-                        }
-                      }}
-                    >
-                      <IconAdvance size={12.5} />
-                      <span>推进</span>
-                    </button>
-                    {!isLastTurn && (
-                      <button
-                        type="button"
-                        className="turn-action-btn tactile"
-                        title="回退剧情至这一段末尾"
-                        onClick={() => {
-                          setSelectedNodeId(null);
-                          openConfirm({
-                            title: '回到这里',
-                            message: '确定回到这一段？之后的剧情节点将被移除并从此处重新展开。',
-                            okLabel: '确定回到这里',
-                            danger: true,
-                            onConfirm: () => rewindToNode(group.lastNode.id),
-                          });
-                        }}
-                      >
-                        <IconRewind size={12.5} />
-                        <span>回到这里</span>
-                      </button>
+                  <div className="turn-more-row" onClick={(e) => e.stopPropagation()}>
+                    {menuOpen && (
+                      <div className="turn-icon-tray">
+                        {!isUserTurn && (
+                          <button
+                            type="button"
+                            className="turn-icon-btn tactile"
+                            title="重新生成这一段"
+                            aria-label="重写"
+                            onClick={() => {
+                              setSelectedNodeId(null);
+                              setExpandedTurnKey(null);
+                              runRewriteTurn(group.firstNode.id, group.lastNode.id);
+                            }}
+                          >
+                            <IconRewrite size={13} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="turn-icon-btn tactile"
+                          title={isLastTurn ? '继续推进剧情' : '从这一段之后继续推进'}
+                          aria-label="推进"
+                          onClick={() => {
+                            setSelectedNodeId(null);
+                            setExpandedTurnKey(null);
+                            if (isLastTurn) {
+                              runContinue();
+                            } else {
+                              runContinue(undefined, { afterNodeId: group.lastNode.id });
+                            }
+                          }}
+                        >
+                          <IconAdvance size={13} />
+                        </button>
+                        {!isLastTurn && (
+                          <button
+                            type="button"
+                            className="turn-icon-btn tactile"
+                            title="回退剧情至这一段末尾"
+                            aria-label="回到这里"
+                            onClick={() => {
+                              setSelectedNodeId(null);
+                              setExpandedTurnKey(null);
+                              openConfirm({
+                                title: '回到这里',
+                                message: '确定回到这一段？之后的剧情节点将被移除并从此处重新展开。',
+                                okLabel: '确定回到这里',
+                                danger: true,
+                                onConfirm: () => rewindToNode(group.lastNode.id),
+                              });
+                            }}
+                          >
+                            <IconRewind size={13} />
+                          </button>
+                        )}
+                      </div>
                     )}
+                    <button
+                      type="button"
+                      className={`turn-icon-btn quiet tactile ${menuOpen ? 'active' : ''}`}
+                      title="展开段落操作"
+                      aria-label="段落操作"
+                      onClick={() =>
+                        setExpandedTurnKey((prev) => (prev === group.key ? null : group.key))
+                      }
+                    >
+                      <IconMore size={14} />
+                    </button>
                   </div>
                 )}
               </div>
@@ -579,148 +664,31 @@ export const ReaderScreen: React.FC = () => {
             </div>
           </div>
         )}
-
-        {/* 3 Plot Choices Panel (when present) OR On-Demand Generate Choices Button */}
-        {!stream.active && choices.length > 0 && (
-          <div className="choices-panel">
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '0 4px',
-              }}
-            >
-              <span
-                style={{
-                  fontSize: 11,
-                  fontWeight: 500,
-                  color: 'var(--rd-muted)',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                }}
-              >
-                <IconSparkles size={12} style={{ color: 'var(--accent)' }} />
-                接下来的走向
-              </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <button
-                  type="button"
-                  disabled={choicesLoading}
-                  onClick={() => generateChoices(false)}
-                  style={{
-                    fontSize: 11,
-                    color: 'var(--accent)',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    opacity: choicesLoading ? 0.5 : 1,
-                  }}
-                >
-                  <IconCycle size={11} />
-                  {choicesLoading ? '生成中…' : '换一批'}
-                </button>
-                <button
-                  type="button"
-                  onClick={clearChoices}
-                  style={{
-                    fontSize: 11,
-                    color: 'var(--rd-muted)',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 2,
-                  }}
-                >
-                  <IconClose size={11} />
-                  收起
-                </button>
-              </div>
-            </div>
-            {choices.slice(0, 3).map((opt, idx) => (
-              <button
-                key={`${idx}-${opt}`}
-                type="button"
-                onClick={() => {
-                  setSelectedNodeId(null);
-                  runContinue(opt);
-                }}
-                className="choice-option-btn tactile"
-              >
-                <span className="choice-idx">0{idx + 1}</span>
-                <span style={{ flex: 1 }}>{opt}</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* Director Instruction Input Bar + On-Demand Choices Trigger */}
-        <div
-          style={{
-            marginTop: choices.length > 0 ? 14 : 22,
-            paddingTop: 14,
-            borderTop: '0.5px solid var(--rd-div)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 9,
-          }}
-        >
-          {!stream.active && choices.length === 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <button
-                type="button"
-                disabled={choicesLoading}
-                onClick={() => generateChoices(false)}
-                className="btn-glass tactile"
-                style={{
-                  height: 31,
-                  padding: '0 12px',
-                  fontSize: 11.5,
-                  color: 'var(--accent)',
-                  opacity: choicesLoading ? 0.6 : 1,
-                }}
-              >
-                <IconSparkles size={13} />
-                <span>{choicesLoading ? '正在生成剧情选项…' : '生成 3 个剧情选项'}</span>
-              </button>
-              <span style={{ fontSize: 10.5, color: 'var(--rd-muted)' }}>
-                {settings.engine.autoChoices ? '自动选项已开' : '自动选项已关'}
-              </span>
-            </div>
-          )}
-
-          <div className="director-bar">
-            <input
-              value={directorInput}
-              onChange={(e) => setDirectorInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleContinueSubmit();
-                }
-              }}
-              placeholder="输入导演指令（可选），或直接续写…"
-              disabled={stream.active}
-            />
-            <button
-              onClick={handleContinueSubmit}
-              className={stream.active ? 'btn-glass tactile' : 'btn-primary tactile'}
-              style={{ height: 32, padding: '0 13px', fontSize: 12, flexShrink: 0 }}
-            >
-              {stream.active ? '停止生成' : '续写 →'}
-            </button>
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--rd-muted)', paddingLeft: 6 }}>
-            轻点任意段落可换写、开平行分支、生图插画或编辑
-          </div>
-        </div>
       </div>
+
+      {/* Permanently Pinned Bottom Dock: 3 Choices + Auto-Growing Input + 续写指令 */}
+      <AutoGrowComposer
+        value={directorInput}
+        onChange={setDirectorInput}
+        onSubmit={handleContinueSubmit}
+        onAbort={abortStream}
+        streaming={stream.active}
+        placeholder="输入你的动作、对白或剧情走向（会写入正文），留空直接续写…"
+        submitLabel="续写"
+        choices={choices}
+        choicesLoading={choicesLoading}
+        onSelectChoice={handleSelectChoice}
+        onGenerateChoices={() => generateChoices(false)}
+        onClearChoices={clearChoices}
+        draftLoading={directorDraftLoading}
+        onGenerateDraft={handleGenerateDraft}
+      />
 
       {/* Selected Paragraph Floating Capsule */}
       {selectedNode && !stream.active && (
         <div
           className="para-capsule"
-          style={{ bottom: 'calc(24px + var(--safe-bottom))' }}
+          style={{ bottom: 'calc(112px + var(--safe-bottom))' }}
           onClick={(e) => e.stopPropagation()}
         >
           <button
@@ -991,6 +959,7 @@ export const ReaderScreen: React.FC = () => {
         >
           <img
             src={lightboxUrl}
+            referrerPolicy="no-referrer"
             alt="插画预览"
             style={{
               maxWidth: '100%',

@@ -68,6 +68,8 @@ export interface GenerationParams {
   topP: number;
 }
 
+export type DetailLevel = 'concise' | 'balanced' | 'rich' | 'immersive';
+
 export interface EngineSettings {
   loreDepth: number;
   autoSummary: boolean;
@@ -75,6 +77,10 @@ export interface EngineSettings {
   antiSlop: boolean;
   macroCompat: boolean;
   autoChoices: boolean;
+  /** Approximate target Chinese character count per generation turn (e.g. 200-2500) */
+  targetWordCount: number;
+  /** Narrative descriptive richness */
+  detailLevel: DetailLevel;
 }
 
 export interface GlobalSettings {
@@ -247,6 +253,8 @@ export interface NodeVariant {
   charId: string | null;
   mood?: string;
   illustrationBlobId?: string;
+  /** Direct remote image URL fallback when browser CORS prevents blob caching */
+  illustrationUrl?: string;
   illustrationModel?: string;
   illustrationPrompt?: string;
   rawThinking?: string;

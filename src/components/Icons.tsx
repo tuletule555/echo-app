@@ -228,3 +228,35 @@ export const IconClose: React.FC<IconProps> = ({ size = 13, style }) => (
   </svg>
 );
 
+export const IconMore: React.FC<IconProps> = ({ size = 15, style }) => (
+  <svg {...base(size)} strokeWidth={1.6} style={style}>
+    <circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+    <circle cx="19" cy="12" r="1.2" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const IconTrash: React.FC<IconProps> = ({ size = 14, style }) => (
+  <svg {...base(size)} strokeWidth={1.5} style={style}>
+    <polyline points="3 6 5 6 21 6" />
+    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+    <path d="M10 11v6" />
+    <path d="M14 11v6" />
+    <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+  </svg>
+);
+
+export const IconWand: React.FC<IconProps> = ({ size = 13, style }) => (
+  <svg {...base(size)} strokeWidth={1.5} style={style}>
+    <path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8L19 13M17.8 6.2L19 5M3 21l9-9M12.2 6.2L11 5" />
+  </svg>
+);
+
+export const IconSend: React.FC<IconProps> = ({ size = 14, style }) => (
+  <svg {...base(size)} strokeWidth={1.8} style={style}>
+    <line x1="12" y1="19" x2="12" y2="5" />
+    <polyline points="5 12 12 5 19 12" />
+  </svg>
+);
+
+

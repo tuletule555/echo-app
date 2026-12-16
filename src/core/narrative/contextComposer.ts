@@ -14,17 +14,20 @@ import { evaluateLorebooks } from '@/core/compat/lorebookEngine';
 import { expandMacros, type MacroContext } from '@/core/compat/macroEngine';
 import { applyRegexRules } from '@/core/compat/regexEngine';
 
+import { DETAIL_LEVEL_OPTIONS } from '@/db/defaults';
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
 }
 
 export type NarrativeTask =
-  | { type: 'continue'; directorInstruction?: string; afterNodeId?: string | null }
+  | { type: 'continue'; directorInstruction?: string; afterNodeId?: string | null; userAppended?: boolean }
   | { type: 'rewrite'; targetNodeId: string; instruction?: string }
   | { type: 'rewrite_turn'; firstNodeId: string; lastNodeId: string; originalTexts: string[]; instruction?: string }
   | { type: 'branch'; targetNodeId: string; instruction?: string }
   | { type: 'generate_choices' }
+  | { type: 'suggest_instruction' }
   | {
       type: 'tavern_chat';
       character: Asset;
@@ -46,6 +49,8 @@ export type NarrativeTask =
 export interface ComposeInput {
   book?: Book;
   chapterTitle?: string;
+  /** Trailing excerpt of the immediately preceding chapter for seamless cross-chapter memory */
+  previousChapterExcerpt?: string;
   activePath: StoryNode[];
   mountedAssets: Asset[];
   memories: MemoryEntry[];
@@ -66,7 +71,17 @@ const ANTI_SLOP_DIRECTIVE =
   '去 AI 味规范：严禁套用“空气仿佛凝固”“嘴角勾起一抹不易察觉的弧度”“眼中闪过一丝”“心中涌起一股难以言喻”“仿佛时间静止”等陈词滥调；减少空洞副词与总结性抒情，优先用具体动作、器物细节、听觉与光影推进场景。';
 
 export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
-  const { book, chapterTitle, activePath, mountedAssets, memories, style, settings, task } = input;
+  const {
+    book,
+    chapterTitle,
+    previousChapterExcerpt,
+    activePath,
+    mountedAssets,
+    memories,
+    style,
+    settings,
+    task,
+  } = input;
   const activePersona = settings.personas.find((p) => p.active) ?? settings.personas[0];
 
   const charAssets = mountedAssets.filter((a) => a.type === 'character');
@@ -151,7 +166,7 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
     2048,
     settings.params.contextK * 1024 - settings.params.maxTokens
   );
-  const sysBudget = Math.floor(totalBudget * 0.18);
+  const sysBudget = Math.floor(totalBudget * 0.2);
   const charBudget = Math.floor(totalBudget * 0.22);
   const loreBudget = Math.floor(totalBudget * 0.15);
   const memBudget = Math.floor(totalBudget * 0.12);
@@ -175,8 +190,11 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
       .filter((w): w is NonNullable<typeof w> => Boolean(w && w.entries.length > 0)),
   ];
 
-  // Build scan corpus for Lorebook activation
+  // Build scan corpus for Lorebook activation (including previous chapter tail when Chapter N just started)
   const recentParagraphTexts = activePath.map((n) => getActiveVariant(n)?.text ?? '');
+  if (previousChapterExcerpt?.trim() && recentParagraphTexts.length < 4) {
+    recentParagraphTexts.unshift(previousChapterExcerpt.trim());
+  }
   if (task.type === 'continue' && task.directorInstruction) {
     recentParagraphTexts.push(task.directorInstruction);
   } else if (task.type === 'tavern_chat') {
@@ -196,6 +214,10 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
 
   // Effective 18+ state: requires Global Settings isAdult AND book.adultMode (defaults to true for legacy books when global isAdult is ON)
   const effectiveAdult = Boolean(settings.isAdult && (book ? book.adultMode !== false : true));
+  const targetWordCount = Math.max(200, Math.min(3000, settings.engine.targetWordCount || 600));
+  const detailMeta =
+    DETAIL_LEVEL_OPTIONS.find((d) => d.id === settings.engine.detailLevel) ??
+    DETAIL_LEVEL_OPTIONS[1];
 
   // Layer 1: System Core & Implicit Output Protocol & 18+ Boundary
   const presentNames = charAssets.map((c) => c.name);
@@ -205,22 +227,26 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
       : task.type === 'auto_summary'
         ? '你是资深故事编辑，请从下方最新剧情中提炼 1-2 条最关键的剧情记忆线索（人物动机、关键物证、重要约定或转折），每条不超过 45 字，每行一条纯文本，不要序号前缀。'
         : task.type === 'generate_choices'
-          ? '你是交互小说剧情策划。请根据下方最新剧情走向，构思 3 个风格不同、具体可执行的下一步剧情推进选项（每个选项 10–26 字，不要解释、不要寒暄）。严格按格式输出：[[choices]]选项一|选项二|选项三[[/choices]]'
-          : [
-              '你是「回声 · Echo」的出版级交互小说主笔。请以干净、克制的出版小说正文形式推进故事，不输出任何元评论、标题或“好的/接下来”等助手口吻。',
-              book?.genre ? `题材与设定标签：${book.genre}` : '',
-              presentNames.length
-                ? `剧场隐式结构协议：若某段为明确的角色台词对白，请在段首加上 [[speaker:角色名]]（例如 [[speaker:${presentNames[0]}]]「台词」）；纯旁白与动作描写段落无需任何标签。在场角色：${presentNames.join('、')}。`
-                : '纯旁白段落直接输出正文；明确角色对白可在段首标注 [[speaker:角色名]]。',
-              task.type === 'continue' && settings.engine.autoChoices
-                ? '剧情选项协议：在正文全部结束后，另起一行严格输出 3 个简短具体的后续剧情推进选项（每项 10–24 字，用 | 分隔），格式：[[choices]]选项一|选项二|选项三[[/choices]]。正文中不要出现选项菜单。'
-                : '',
-              effectiveAdult
-                ? '内容边界：用户已确认成年模式（18+）且本书已开启成人向，在符合题材设定与角色逻辑的前提下，允许细腻的亲密情感、感官描写与成熟成人向张力展开。'
-                : '内容边界：保持健康克制的出版物尺度，避免露骨色情与极端暴力描写。',
-            ]
-              .filter(Boolean)
-              .join('\n');
+          ? '你是交互小说剧情策划。请根据下方最新剧情走向，构思 3 个风格迥异、画面具体、带动作或台词张力的下一步剧情选项（每项 18–40 字，不要解释、不要寒暄）。严格按格式输出：[[choices]]选项一|选项二|选项三[[/choices]]'
+          : task.type === 'suggest_instruction'
+            ? '你是资深交互小说导演助手。请紧贴当前场景、人物关系与未解伏笔，直接拟写一段具体、有画面感和情绪张力的“下一步续写指令 / 主角动作与台词”（约 35–85 字），可直接放入输入框用于推进剧情。只输出纯文本指令本身，不要加引号、前缀或解释。'
+            : [
+                '你是「回声 · Echo」的出版级交互小说主笔。请以干净、克制的出版小说正文形式推进故事，不输出任何元评论、标题或“好的/接下来”等助手口吻。',
+                book?.genre ? `题材与设定标签：${book.genre}` : '',
+                `篇幅与字数控制：本次生成正文总字数控制在约 ${targetWordCount} 字左右（可上下浮动 15%），自然成段并完整收束，切勿匆促草草结束。`,
+                detailMeta.directive,
+                presentNames.length
+                  ? `剧场隐式结构协议：若某段为明确的角色台词对白，请在段首加上 [[speaker:角色名]]（例如 [[speaker:${presentNames[0]}]]「台词」）；纯旁白与动作描写段落无需任何标签。在场角色：${presentNames.join('、')}。`
+                  : '纯旁白段落直接输出正文；明确角色对白可在段首标注 [[speaker:角色名]]。',
+                task.type === 'continue' && settings.engine.autoChoices
+                  ? '剧情选项协议：在正文全部结束后，另起一行严格输出 3 个具体生动、各具方向差异的后续剧情推进选项（每项 18–38 字，包含具体动作、试探或台词钩子，用 | 分隔），格式：[[choices]]选项一|选项二|选项三[[/choices]]。正文中不要出现选项菜单。'
+                  : '',
+                effectiveAdult
+                  ? '内容边界：用户已确认成年模式（18+）且本书已开启成人向，在符合题材设定与角色逻辑的前提下，允许细腻的亲密情感、感官描写与成熟成人向张力展开。'
+                  : '内容边界：保持健康克制的出版物尺度，避免露骨色情与极端暴力描写。',
+              ]
+                .filter(Boolean)
+                .join('\n');
 
   // Layer 2: Active Built-in Writing Preset + Anti-Slop
   const styleBlock = [
@@ -425,10 +451,24 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
     });
   } else if (task.type === 'generate_choices') {
     const recent = selectedParagraphs.slice(-6).join('\n\n');
+    const prevBlock = previousChapterExcerpt?.trim()
+      ? `【上一章结尾衔接】\n${previousChapterExcerpt.trim()}\n\n`
+      : '';
     messages.push({
       role: 'user',
       content: m(
-        `【当前最新剧情】\n${recent || '故事刚刚开始。'}\n\n请给出 3 个截然不同的下一步剧情推进选项，严格格式：[[choices]]选项一|选项二|选项三[[/choices]]`
+        `${prevBlock}【当前最新剧情】\n${recent || '故事刚刚开始。'}\n\n请给出 3 个具体生动、各具方向差异的下一步剧情推进选项（每项 18–40 字，包含动作、试探或对白钩子），严格格式：[[choices]]选项一|选项二|选项三[[/choices]]`
+      ),
+    });
+  } else if (task.type === 'suggest_instruction') {
+    const recent = selectedParagraphs.slice(-6).join('\n\n');
+    const prevBlock = previousChapterExcerpt?.trim()
+      ? `【上一章结尾衔接】\n${previousChapterExcerpt.trim()}\n\n`
+      : '';
+    messages.push({
+      role: 'user',
+      content: m(
+        `${prevBlock}【当前最新剧情】\n${recent || '故事刚刚开启。'}\n\n请直接拟写一段约 35–85 字的具体续写指令（可包含主角下一步动作、眼神试探、对白或情节转折方向），直接输出纯文本内容即可：`
       ),
     });
   } else if (task.type === 'rewrite_turn') {
@@ -438,9 +478,10 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
       content: m(
         [
           `【当前章节】${chapterTitle || '正文'}`,
+          previousChapterExcerpt?.trim() ? `【上一章剧情衔接】\n${previousChapterExcerpt.trim()}` : '',
           beforeText ? `【前文】\n${beforeText}` : '',
           `【需要重新演绎的原片段】\n${task.originalTexts.join('\n\n')}`,
-          `任务：承接前文，按「${style.name}」文风重新改写这一轮剧情片段（1–3 段），呈现不同的表达张力或细节切入点，不要重复前文。${task.instruction ? `补充要求：${task.instruction}` : ''}`,
+          `任务：承接前文，按「${style.name}」写作预设重新改写这一轮剧情片段（约 ${targetWordCount} 字），呈现不同的表达张力或细节切入点，不要重复前文。${task.instruction ? `补充要求：${task.instruction}` : ''}`,
         ]
           .filter(Boolean)
           .join('\n\n')
@@ -455,9 +496,10 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
       content: m(
         [
           `【当前章节】${chapterTitle || '正文'}`,
+          previousChapterExcerpt?.trim() ? `【上一章剧情衔接】\n${previousChapterExcerpt.trim()}` : '',
           beforeText ? `【前文】\n${beforeText}` : '',
           `【需要换种写法的原段落】\n${originalText}`,
-          `任务：保持核心事件与人物一致，按「${style.name}」文风重新润色改写该段落（1 段即可，不要重复前文）。${task.instruction ? `补充要求：${task.instruction}` : ''}`,
+          `任务：保持核心事件与人物一致，按「${style.name}」写作预设重新润色改写该段落（1 段即可，不要重复前文）。${task.instruction ? `补充要求：${task.instruction}` : ''}`,
         ]
           .filter(Boolean)
           .join('\n\n')
@@ -472,9 +514,10 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
       content: m(
         [
           `【当前章节】${chapterTitle || '正文'}`,
+          previousChapterExcerpt?.trim() ? `【上一章剧情衔接】\n${previousChapterExcerpt.trim()}` : '',
           beforeText ? `【分叉点前文】\n${beforeText}` : '',
           `【原时间线该段走向（请开辟截然不同的平行剧情分支）】\n${originalText}`,
-          `任务：从分叉点前文自然承接，写出一条与原走向明显不同的平行分支剧情（1–2 段）。${task.instruction ? `导演指示：${task.instruction}` : ''}`,
+          `任务：从分叉点前文自然承接，写出一条与原走向明显不同的平行分支剧情（约 ${targetWordCount} 字）。${task.instruction ? `导演指示：${task.instruction}` : ''}`,
         ]
           .filter(Boolean)
           .join('\n\n')
@@ -491,11 +534,22 @@ export function composeNarrativePrompt(input: ComposeInput): ComposeResult {
       content: m(
         [
           `【书名】《${book?.title || '未命名'}》 · ${chapterTitle || '第一章'}`,
-          storyContext ? `【已有正文】\n${storyContext}` : '【已有正文】暂无，请开启本章第一段。',
+          previousChapterExcerpt?.trim()
+            ? `【上一章剧情衔接（前情回顾）】\n${previousChapterExcerpt.trim()}`
+            : '',
+          storyContext
+            ? `【本章已有正文】\n${storyContext}`
+            : previousChapterExcerpt?.trim()
+              ? '【本章已有正文】本章刚刚开启，请无缝承接上一章末尾的剧情、人物状态与伏笔展开本章开篇。'
+              : '【本章已有正文】暂无，请开启本章第一段。',
           cleanDir
-            ? `【导演指令】${cleanDir}\n请紧承上文并落实上述导演指令，自然续写 1–3 段小说正文。`
-            : '请紧承上文，自然推进情节并续写 1–3 段小说正文。',
-        ].join('\n\n')
+            ? `【导演指令】${cleanDir}\n请紧承上文并落实上述导演指令，自然分段续写约 ${targetWordCount} 字小说正文。`
+            : task.userAppended
+              ? `读者/主角刚在文末给出了最新动作或对白，请紧承这段最新内容顺势展开后续剧情与角色反应（不要机械复述刚输入的句子），自然分段续写约 ${targetWordCount} 字小说正文。`
+              : `请紧承上文，自然推进情节并分段续写约 ${targetWordCount} 字小说正文。`,
+        ]
+          .filter(Boolean)
+          .join('\n\n')
       ),
     });
   }

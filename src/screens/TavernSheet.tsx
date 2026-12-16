@@ -8,21 +8,19 @@ import {
 } from '@/core/narrative/storyTree';
 import { useStreamingTypewriter } from '@/hooks/useTypewriter';
 import { AvatarCircle, IllustrationCard } from '@/components/Avatar';
+import { AutoGrowComposer } from '@/components/AutoGrowComposer';
 import {
   IconAdvance,
-  IconClose,
-  IconCycle,
+  IconMore,
   IconRewind,
   IconRewrite,
-  IconSparkles,
 } from '@/components/Icons';
 import type { Asset } from '@/types/models';
 
 /**
  * Unified Full-Screen Tavern Viewport.
  * Renders the EXACT SAME chapter StoryTree as Novel & Theater modes in a chat-bubble presentation.
- * No separate chat database, no "一键成章", no Edit/Delete clutter — shares the exact same
- * Rewrite / Advance / Rewind-to-here (hidden on last turn) icon actions as Novel mode.
+ * Shares the exact same pinned AutoGrowComposer & quiet "..." -> icon-only turn menu as Novel mode.
  */
 export const TavernSheet: React.FC = () => {
   const open = useEchoStore((s) => s.tavernOpen);
@@ -33,6 +31,7 @@ export const TavernSheet: React.FC = () => {
   const activeNodes = useEchoStore((s) => s.activeNodes);
   const stream = useEchoStore((s) => s.stream);
   const choicesLoading = useEchoStore((s) => s.choicesLoading);
+  const directorDraftLoading = useEchoStore((s) => s.directorDraftLoading);
 
   const closeTavern = useEchoStore((s) => s.closeTavern);
   const enterTheater = useEchoStore((s) => s.enterTheater);
@@ -41,6 +40,7 @@ export const TavernSheet: React.FC = () => {
   const rewindToNode = useEchoStore((s) => s.rewindToNode);
   const cycleNodeVariant = useEchoStore((s) => s.cycleNodeVariant);
   const generateChoices = useEchoStore((s) => s.generateChoices);
+  const generateDirectorInstruction = useEchoStore((s) => s.generateDirectorInstruction);
   const clearChoices = useEchoStore((s) => s.clearChoices);
   const retryLastStream = useEchoStore((s) => s.retryLastStream);
   const clearStreamError = useEchoStore((s) => s.clearStreamError);
@@ -49,6 +49,7 @@ export const TavernSheet: React.FC = () => {
   const setScreen = useEchoStore((s) => s.setScreen);
 
   const [input, setInput] = useState('');
+  const [expandedTurnKey, setExpandedTurnKey] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -79,9 +80,19 @@ export const TavernSheet: React.FC = () => {
   const typedStreamText = useStreamingTypewriter(stream.visibleText, open && stream.active);
 
   useEffect(() => {
-    if (open && listRef.current) {
-      listRef.current.scrollTop = listRef.current.scrollHeight;
-    }
+    if (!open) return;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        if (listRef.current) {
+          listRef.current.scrollTop = listRef.current.scrollHeight;
+        }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
   }, [open, turnGroups.length, typedStreamText]);
 
   if (!open || !book || !activeChapter) return null;
@@ -108,10 +119,18 @@ export const TavernSheet: React.FC = () => {
     }
     const trimmed = input.trim();
     setInput('');
+    setExpandedTurnKey(null);
     if (trimmed) {
       await runContinue(trimmed, { appendUserBubble: true });
     } else {
       await runContinue();
+    }
+  };
+
+  const handleGenerateDraft = async () => {
+    const draft = await generateDirectorInstruction();
+    if (draft) {
+      setInput(draft);
     }
   };
 
@@ -202,10 +221,13 @@ export const TavernSheet: React.FC = () => {
       <div
         ref={listRef}
         className="no-scroll"
+        onClick={() => {
+          if (expandedTurnKey) setExpandedTurnKey(null);
+        }}
         style={{
           flex: 1,
           overflowY: 'auto',
-          padding: '16px 15px 18px',
+          padding: '16px 15px 20px',
           display: 'flex',
           flexDirection: 'column',
           gap: 16,
@@ -222,13 +244,14 @@ export const TavernSheet: React.FC = () => {
               lineHeight: 1.7,
             }}
           >
-            当前章节暂无正文。在下方输入对白、动作或直接点「发送」，剧情将与小说、剧场同步展开。
+            当前章节暂无正文。在下方输入对白、动作或直接点「推进」，剧情将与小说、剧场同步展开。
           </div>
         )}
 
         {turnGroups.map((group, turnIdx) => {
           const isLastTurn = turnIdx === turnGroups.length - 1;
           const isUserTurn = turnIdx > 0 && group.source === 'user';
+          const menuOpen = expandedTurnKey === group.key;
           const isRewritingThisTurn =
             stream.active &&
             stream.mode === 'rewrite' &&
@@ -309,6 +332,9 @@ export const TavernSheet: React.FC = () => {
                     {group.nodes.map((node) => {
                       const active = getActiveVariant(node);
                       const branchMeta = getNodeBranchMeta(activeNodes, node);
+                      const hasIllustration = Boolean(
+                        active.illustrationBlobId || active.illustrationUrl
+                      );
                       return (
                         <div key={node.id}>
                           {branchMeta.hasAnyBranch && (
@@ -324,9 +350,10 @@ export const TavernSheet: React.FC = () => {
                             </button>
                           )}
                           <span style={{ whiteSpace: 'pre-wrap' }}>{active.text}</span>
-                          {active.illustrationBlobId && (
+                          {hasIllustration && (
                             <IllustrationCard
                               blobId={active.illustrationBlobId}
+                              remoteUrl={active.illustrationUrl}
                               title={book.title}
                               modelName={active.illustrationModel}
                               onPreview={(url) => setLightboxUrl(url)}
@@ -363,60 +390,99 @@ export const TavernSheet: React.FC = () => {
                 </>
               )}
 
-              {/* Unified Action Icon Bar (exact same as Novel mode: 重写 / 推进 / 回到这里 — hidden on last turn) */}
+              {/* Ultra-Immersive Per-Turn "..." -> Icon-Only Action Tray */}
               {!stream.active && (
                 <div
-                  className="turn-actions"
+                  className="turn-more-row"
                   style={{
                     marginTop: 2,
                     justifyContent: isUserTurn ? 'flex-end' : 'flex-start',
-                    paddingLeft: isUserTurn ? 0 : 4,
-                    paddingRight: isUserTurn ? 4 : 0,
+                    paddingLeft: isUserTurn ? 0 : 2,
+                    paddingRight: isUserTurn ? 2 : 0,
                   }}
+                  onClick={(e) => e.stopPropagation()}
                 >
                   {!isUserTurn && (
                     <button
                       type="button"
-                      className="turn-action-btn tactile"
-                      title="重写这一段"
-                      onClick={() => runRewriteTurn(group.firstNode.id, group.lastNode.id)}
+                      className={`turn-icon-btn quiet tactile ${menuOpen ? 'active' : ''}`}
+                      title="展开段落操作"
+                      aria-label="段落操作"
+                      onClick={() =>
+                        setExpandedTurnKey((prev) => (prev === group.key ? null : group.key))
+                      }
                     >
-                      <IconRewrite size={12.5} />
-                      <span>重写</span>
+                      <IconMore size={14} />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="turn-action-btn tactile"
-                    title={isLastTurn ? '继续推进剧情' : '从这一段之后继续推进'}
-                    onClick={() => {
-                      if (isLastTurn) {
-                        runContinue();
-                      } else {
-                        runContinue(undefined, { afterNodeId: group.lastNode.id });
-                      }
-                    }}
-                  >
-                    <IconAdvance size={12.5} />
-                    <span>推进</span>
-                  </button>
-                  {!isLastTurn && (
+
+                  {menuOpen && (
+                    <div className="turn-icon-tray">
+                      {!isUserTurn && (
+                        <button
+                          type="button"
+                          className="turn-icon-btn tactile"
+                          title="重写这一段"
+                          aria-label="重写"
+                          onClick={() => {
+                            setExpandedTurnKey(null);
+                            runRewriteTurn(group.firstNode.id, group.lastNode.id);
+                          }}
+                        >
+                          <IconRewrite size={13} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="turn-icon-btn tactile"
+                        title={isLastTurn ? '继续推进剧情' : '从这一段之后继续推进'}
+                        aria-label="推进"
+                        onClick={() => {
+                          setExpandedTurnKey(null);
+                          if (isLastTurn) {
+                            runContinue();
+                          } else {
+                            runContinue(undefined, { afterNodeId: group.lastNode.id });
+                          }
+                        }}
+                      >
+                        <IconAdvance size={13} />
+                      </button>
+                      {!isLastTurn && (
+                        <button
+                          type="button"
+                          className="turn-icon-btn tactile"
+                          title="回到这里"
+                          aria-label="回到这里"
+                          onClick={() => {
+                            setExpandedTurnKey(null);
+                            openConfirm({
+                              title: '回到这里',
+                              message:
+                                '确定回到这一段？之后的剧情节点将被移除，小说与剧场将同步回退。',
+                              okLabel: '确定回到这里',
+                              danger: true,
+                              onConfirm: () => rewindToNode(group.lastNode.id),
+                            });
+                          }}
+                        >
+                          <IconRewind size={13} />
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {isUserTurn && (
                     <button
                       type="button"
-                      className="turn-action-btn tactile"
-                      title="回到这里"
+                      className={`turn-icon-btn quiet tactile ${menuOpen ? 'active' : ''}`}
+                      title="展开段落操作"
+                      aria-label="段落操作"
                       onClick={() =>
-                        openConfirm({
-                          title: '回到这里',
-                          message: '确定回到这一段？之后的剧情节点将被移除，小说与剧场将同步回退。',
-                          okLabel: '确定回到这里',
-                          danger: true,
-                          onConfirm: () => rewindToNode(group.lastNode.id),
-                        })
+                        setExpandedTurnKey((prev) => (prev === group.key ? null : group.key))
                       }
                     >
-                      <IconRewind size={12.5} />
-                      <span>回到这里</span>
+                      <IconMore size={14} />
                     </button>
                   )}
                 </div>
@@ -504,139 +570,25 @@ export const TavernSheet: React.FC = () => {
             </div>
           </div>
         )}
-
-        {/* 3 Plot Choices inside Tavern (when available) */}
-        {!stream.active && choices.length > 0 && (
-          <div className="choices-panel" style={{ marginTop: 4 }}>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '0 4px',
-              }}
-            >
-              <span
-                style={{
-                  fontSize: 11,
-                  fontWeight: 500,
-                  color: 'var(--ink-muted)',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                }}
-              >
-                <IconSparkles size={12} style={{ color: 'var(--accent)' }} />
-                接下来的走向
-              </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <button
-                  type="button"
-                  disabled={choicesLoading}
-                  onClick={() => generateChoices(false)}
-                  style={{
-                    fontSize: 11,
-                    color: 'var(--accent)',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    opacity: choicesLoading ? 0.5 : 1,
-                  }}
-                >
-                  <IconCycle size={11} />
-                  {choicesLoading ? '生成中…' : '换一批'}
-                </button>
-                <button
-                  type="button"
-                  onClick={clearChoices}
-                  style={{
-                    fontSize: 11,
-                    color: 'var(--ink-muted)',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 2,
-                  }}
-                >
-                  <IconClose size={11} />
-                  收起
-                </button>
-              </div>
-            </div>
-            {choices.slice(0, 3).map((opt, idx) => (
-              <button
-                key={`${idx}-${opt}`}
-                type="button"
-                onClick={() => runContinue(opt, { appendUserBubble: true })}
-                className="choice-option-btn tactile"
-              >
-                <span className="choice-idx">0{idx + 1}</span>
-                <span style={{ flex: 1 }}>{opt}</span>
-              </button>
-            ))}
-          </div>
-        )}
       </div>
 
-      {/* Bottom Unified Composer */}
-      <div
-        style={{
-          padding: '10px 14px calc(16px + var(--safe-bottom))',
-          borderTop: '0.5px solid var(--divider)',
-          background: 'var(--subbar-bg)',
-          backdropFilter: 'blur(18px)',
-          WebkitBackdropFilter: 'blur(18px)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 8,
-          flexShrink: 0,
-        }}
-      >
-        {!stream.active && choices.length === 0 && (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <button
-              type="button"
-              disabled={choicesLoading}
-              onClick={() => generateChoices(false)}
-              className="btn-glass tactile"
-              style={{
-                height: 28,
-                padding: '0 11px',
-                fontSize: 11,
-                color: 'var(--accent)',
-                opacity: choicesLoading ? 0.6 : 1,
-              }}
-            >
-              <IconSparkles size={12} />
-              <span>{choicesLoading ? '正在生成选项…' : '生成 3 个选项'}</span>
-            </button>
-            <span style={{ fontSize: 10.5, color: 'var(--ink-faint)' }}>
-              与小说正文实时同步
-            </span>
-          </div>
-        )}
-
-        <div className="director-bar">
-          <input
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                handleSend();
-              }
-            }}
-            placeholder="输入对白、动作，或直接发送推进剧情…"
-            disabled={stream.active}
-          />
-          <button
-            onClick={handleSend}
-            className={stream.active ? 'btn-glass tactile' : 'btn-primary tactile'}
-            style={{ height: 32, padding: '0 14px', fontSize: 12, flexShrink: 0 }}
-          >
-            {stream.active ? '停止' : input.trim() ? '发送' : '推进 →'}
-          </button>
-        </div>
-      </div>
+      {/* Permanently Pinned Bottom Unified Composer (Choices Above + Auto-Grow Textarea + 续写指令) */}
+      <AutoGrowComposer
+        value={input}
+        onChange={setInput}
+        onSubmit={handleSend}
+        onAbort={abortStream}
+        streaming={stream.active}
+        placeholder="输入对白、动作，或直接推进剧情…"
+        submitLabel="推进"
+        choices={choices}
+        choicesLoading={choicesLoading}
+        onSelectChoice={(opt) => runContinue(opt, { appendUserBubble: true })}
+        onGenerateChoices={() => generateChoices(false)}
+        onClearChoices={clearChoices}
+        draftLoading={directorDraftLoading}
+        onGenerateDraft={handleGenerateDraft}
+      />
 
       {/* Illustration Lightbox */}
       {lightboxUrl && (
@@ -647,6 +599,7 @@ export const TavernSheet: React.FC = () => {
         >
           <img
             src={lightboxUrl}
+            referrerPolicy="no-referrer"
             alt="插画预览"
             style={{
               maxWidth: '100%',
@@ -660,3 +613,4 @@ export const TavernSheet: React.FC = () => {
     </section>
   );
 };
+

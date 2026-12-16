@@ -55,14 +55,15 @@ export const WizardScreen: React.FC = () => {
     [settings.isAdult]
   );
 
-  // Filter presets strictly by global 18+ gate
+  // Filter presets strictly by global 18+ gate AND per-book adultMode toggle
   const generalPresets = useMemo(
     () => settings.styles.filter((s) => !s.adultOnly),
     [settings.styles]
   );
+  const showAdultPresets = Boolean(settings.isAdult && adultMode);
   const adultPresets = useMemo(
-    () => (settings.isAdult ? settings.styles.filter((s) => Boolean(s.adultOnly)) : []),
-    [settings.styles, settings.isAdult]
+    () => (showAdultPresets ? settings.styles.filter((s) => Boolean(s.adultOnly)) : []),
+    [settings.styles, showAdultPresets]
   );
 
   // Auto-resolve effective genre string from multi-selected tags + optional custom genre
@@ -134,6 +135,19 @@ export const WizardScreen: React.FC = () => {
     }
   };
 
+  const handleToggleAdultMode = () => {
+    setAdultMode((prev) => {
+      const next = !prev;
+      if (!next) {
+        const cur = settings.styles.find((s) => s.id === styleId);
+        if (cur?.adultOnly) {
+          setStyleId(generalPresets[0]?.id ?? 'st-cinematic');
+        }
+      }
+      return next;
+    });
+  };
+
   const handleQuickAddChar = async () => {
     if (!quickCharName.trim()) {
       showToast('请输入角色姓名');
@@ -149,9 +163,9 @@ export const WizardScreen: React.FC = () => {
 
   const effectiveStyle = useMemo(() => {
     const found = settings.styles.find((s) => s.id === styleId);
-    if (found && (!found.adultOnly || settings.isAdult)) return found;
+    if (found && (!found.adultOnly || showAdultPresets)) return found;
     return generalPresets[0] ?? settings.styles[0];
-  }, [settings.styles, styleId, settings.isAdult, generalPresets]);
+  }, [settings.styles, styleId, showAdultPresets, generalPresets]);
 
   const handleGenerateOpenings = async () => {
     const api =
@@ -322,7 +336,7 @@ export const WizardScreen: React.FC = () => {
       </div>
 
       <div
-        className="no-scroll"
+        className="no-scroll scroll-col"
         style={{
           flex: 1,
           overflowY: 'auto',
@@ -388,6 +402,7 @@ export const WizardScreen: React.FC = () => {
               <textarea
                 className="field"
                 rows={3}
+                style={{ minHeight: 84 }}
                 placeholder="写下这座城市、时代或核心法则，留空则交由开篇自由展开…"
                 value={worldview}
                 onChange={(e) => setWorldview(e.target.value)}
@@ -455,6 +470,7 @@ export const WizardScreen: React.FC = () => {
                 <textarea
                   className="field"
                   rows={2}
+                  style={{ minHeight: 68 }}
                   placeholder="一句话外貌与性格…"
                   value={quickCharBio}
                   onChange={(e) => setQuickCharBio(e.target.value)}
@@ -560,12 +576,12 @@ export const WizardScreen: React.FC = () => {
                   <div style={{ fontSize: 13.5, fontWeight: 600 }}>本书开启成人向描写 (18+)</div>
                   <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 3, lineHeight: 1.45 }}>
                     {adultMode
-                      ? '已开启：允许本书展开成人向感官与亲密剧情'
-                      : '当前为全年龄模式，可按需为本书单独开启'}
+                      ? '已开启：已解锁下方成人向写作预设与亲密感官描写'
+                      : '当前为全年龄模式，开启后才会显示成人向写作预设'}
                   </div>
                 </div>
                 <div
-                  onClick={() => setAdultMode((v) => !v)}
+                  onClick={handleToggleAdultMode}
                   className={`switch ${adultMode ? 'active' : ''}`}
                 />
               </div>
@@ -603,7 +619,7 @@ export const WizardScreen: React.FC = () => {
               />
             </div>
 
-            {settings.isAdult && adultPresets.length > 0 && (
+            {showAdultPresets && adultPresets.length > 0 && (
               <div>
                 <div className="set-group-title" style={{ color: 'var(--accent)' }}>
                   成人向写作预设 (18+)
@@ -670,6 +686,7 @@ export const WizardScreen: React.FC = () => {
             <textarea
               className="field serif"
               rows={4}
+              style={{ minHeight: 116 }}
               placeholder="可选：写下第一章第一段开篇，或点上方让 AI 生成候选…"
               value={opening}
               onChange={(e) => setOpening(e.target.value)}

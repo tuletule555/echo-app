@@ -40,6 +40,10 @@ export const App: React.FC = () => {
     bootstrap();
   }, [bootstrap]);
 
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [screen, theaterOpen, tavernOpen]);
+
   const themeMeta = getThemeMeta(settings.theme);
   const isDark = themeMeta.group === 'dark';
 

@@ -4,8 +4,8 @@ import {
   getCharEmbeddedLoreCount,
   useEchoStore,
 } from '@/store/useEchoStore';
-import { getReadingThemeMeta, READING_THEMES } from '@/db/defaults';
-import { formatWordCount } from '@/core/narrative/storyTree';
+import { DETAIL_LEVEL_OPTIONS, getReadingThemeMeta, READING_THEMES } from '@/db/defaults';
+import { formatWordCount, makeId } from '@/core/narrative/storyTree';
 import { StyleGrid } from '@/components/StyleGrid';
 import { AvatarCircle } from '@/components/Avatar';
 import { BottomSheet } from '@/components/BottomSheet';
@@ -21,7 +21,14 @@ import {
   IconStyle,
   IconWorld,
 } from '@/components/Icons';
-import type { AssetType, ExportScope, ReadingThemeId, TavernCompatSettings } from '@/types/models';
+import type {
+  Asset,
+  AssetType,
+  DetailLevel,
+  ExportScope,
+  ReadingThemeId,
+  TavernCompatSettings,
+} from '@/types/models';
 
 type BookSubId =
   | null
@@ -34,6 +41,8 @@ type BookSubId =
   | 'mount-rule'
   | 'memory'
   | 'export';
+
+const WORD_COUNT_PRESETS = [300, 600, 1000, 1800];
 
 export const BookSettingsScreen: React.FC = () => {
   const settings = useEchoStore((s) => s.settings);
@@ -48,6 +57,7 @@ export const BookSettingsScreen: React.FC = () => {
   const updateBook = useEchoStore((s) => s.updateBook);
   const deleteBook = useEchoStore((s) => s.deleteBook);
   const updateSettings = useEchoStore((s) => s.updateSettings);
+  const saveAsset = useEchoStore((s) => s.saveAsset);
   const setImportSheetOpen = useEchoStore((s) => s.setImportSheetOpen);
   const addMemory = useEchoStore((s) => s.addMemory);
   const toggleMemory = useEchoStore((s) => s.toggleMemory);
@@ -64,21 +74,30 @@ export const BookSettingsScreen: React.FC = () => {
   const [anDraft, setAnDraft] = useState('');
   const [summarizing, setSummarizing] = useState(false);
 
+  // Inline "+ 新建" asset creation sheet inside Book Settings
+  const [createType, setCreateType] = useState<AssetType | null>(null);
+  const [cName, setCName] = useState('');
+  const [cBio, setCBio] = useState('');
+  const [cField1, setCField1] = useState('');
+  const [cField2, setCField2] = useState('');
+
   useEffect(() => {
     setInSubTier(Boolean(sub));
     return () => setInSubTier(false);
   }, [sub, setInSubTier]);
 
+  const book = books.find((b) => b.id === activeBookId);
+
   const generalPresets = useMemo(
     () => settings.styles.filter((s) => !s.adultOnly),
     [settings.styles]
   );
+  const bookAdultOn = Boolean(settings.isAdult && book && book.adultMode !== false);
   const adultPresets = useMemo(
-    () => (settings.isAdult ? settings.styles.filter((s) => Boolean(s.adultOnly)) : []),
-    [settings.styles, settings.isAdult]
+    () => (bookAdultOn ? settings.styles.filter((s) => Boolean(s.adultOnly)) : []),
+    [settings.styles, bookAdultOn]
   );
 
-  const book = books.find((b) => b.id === activeBookId);
   if (!book) return null;
 
   const activeTextApi =
@@ -107,7 +126,129 @@ export const BookSettingsScreen: React.FC = () => {
     assets.filter((a) => a.type === type && book.mountedAssetIds.includes(a.id)).length;
 
   const mountedPresetCount = countMounted('preset');
-  const presetSummary = `${activeStyle?.name || '电影白描'}${mountedPresetCount > 0 ? ` + ${mountedPresetCount} 套导入` : ''}`;
+  const targetWords = settings.engine.targetWordCount ?? 600;
+  const detailLevel: DetailLevel = settings.engine.detailLevel ?? 'balanced';
+  const activeDetailMeta =
+    DETAIL_LEVEL_OPTIONS.find((d) => d.id === detailLevel) ?? DETAIL_LEVEL_OPTIONS[1];
+  const presetSummary = `${activeStyle?.name || '电影白描'}${mountedPresetCount > 0 ? ` +${mountedPresetCount}` : ''} · 约${targetWords}字`;
+
+  const openCreateSheet = (type: AssetType) => {
+    setCreateType(type);
+    setCName('');
+    setCBio('');
+    setCField1('');
+    setCField2('');
+  };
+
+  const handleSaveNewAsset = async () => {
+    if (!createType) return;
+    if (!cName.trim()) {
+      showToast('请先输入名称');
+      return;
+    }
+    const now = Date.now();
+    let fresh: Asset;
+    if (createType === 'character') {
+      fresh = {
+        id: makeId('c'),
+        type: 'character',
+        name: cName.trim(),
+        tag: '角色卡 · 自建',
+        bio: cBio.trim() || '本书新建角色',
+        characterData: {
+          spec: 'chara_card_v3',
+          description: cField1.trim() || cBio.trim(),
+          personality: cBio.trim(),
+          scenario: '',
+          first_mes: cField2.trim(),
+          mes_example: '',
+          system_prompt: '',
+          post_history_instructions: '',
+          creator_notes: '',
+        },
+        createdAt: now,
+        updatedAt: now,
+      };
+    } else if (createType === 'worldbook') {
+      const keys = cField1
+        .split(/[,，]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const entries = cField2.trim()
+        ? [
+            {
+              id: makeId('le'),
+              keys,
+              secondaryKeys: [],
+              content: cField2.trim(),
+              enabled: true,
+              constant: keys.length === 0,
+              selective: false,
+              selectiveLogic: 'AND_ANY' as const,
+              useRegex: false,
+              caseSensitive: false,
+              order: 100,
+              position: 'after_char' as const,
+              depth: 4,
+              probability: 100,
+              preventRecursion: false,
+              excludeRecursion: false,
+            },
+          ]
+        : [];
+      fresh = {
+        id: makeId('wb'),
+        type: 'worldbook',
+        name: cName.trim(),
+        tag: `世界书 · ${entries.length} 词条`,
+        bio: cBio.trim() || '本书新建世界书设定',
+        worldbookData: { scanDepth: 4, tokenBudget: 1600, recursiveScanning: true, entries },
+        createdAt: now,
+        updatedAt: now,
+      };
+    } else if (createType === 'preset') {
+      fresh = {
+        id: makeId('pre'),
+        type: 'preset',
+        name: cName.trim(),
+        tag: '写作预设',
+        bio: cBio.trim() || '自定义写作预设',
+        presetData: {
+          systemPrompt: cField1.trim(),
+          postHistoryInstructions: cField2.trim() || undefined,
+        },
+        createdAt: now,
+        updatedAt: now,
+      };
+    } else {
+      fresh = {
+        id: makeId('reg'),
+        type: 'rule',
+        name: cName.trim(),
+        tag: '正则规则',
+        bio: cBio.trim() || '自定义输出清洗规则',
+        ruleData: {
+          findRegex: cField1.trim(),
+          replaceString: cField2,
+          trimStrings: [],
+          placement: ['ai_output'],
+          disabled: false,
+        },
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+
+    const saved = await saveAsset(fresh);
+    const nextMounted = Array.from(new Set([...book.mountedAssetIds, saved.id]));
+    const nextPresent =
+      createType === 'character'
+        ? Array.from(new Set([...book.presentCharIds, saved.id]))
+        : book.presentCharIds;
+    await updateBook({ ...book, mountedAssetIds: nextMounted, presentCharIds: nextPresent });
+    setCreateType(null);
+    showToast(`已新建并挂载「${saved.name}」`);
+  };
 
   const toggleMount = async (assetId: string, type: AssetType) => {
     const exists = book.mountedAssetIds.includes(assetId);
@@ -115,7 +256,7 @@ export const BookSettingsScreen: React.FC = () => {
       ? book.mountedAssetIds.filter((id) => id !== assetId)
       : [...book.mountedAssetIds, assetId];
 
-    let linkedWbNames: string[] = [];
+    const linkedWbNames: string[] = [];
     if (type === 'character' && !exists) {
       // Auto-enable any embedded worldbook belonging to this character!
       const charAsset = assets.find((a) => a.id === assetId);
@@ -164,7 +305,7 @@ export const BookSettingsScreen: React.FC = () => {
         style={{
           fontSize: 12,
           color: 'var(--ink-muted)',
-          maxWidth: 146,
+          maxWidth: 158,
           whiteSpace: 'nowrap',
           overflow: 'hidden',
           textOverflow: 'ellipsis',
@@ -179,7 +320,7 @@ export const BookSettingsScreen: React.FC = () => {
   const subTitleMap: Record<Exclude<BookSubId, null>, string> = {
     model: '驱动模型',
     'image-model': '生图模型',
-    preset: '写作预设',
+    preset: '写作预设与篇幅',
     'reading-theme': '阅读页面主题',
     'mount-character': '角色卡',
     'mount-worldbook': '世界书',
@@ -187,6 +328,13 @@ export const BookSettingsScreen: React.FC = () => {
     memory: '故事记忆与选项',
     export: '导出本书',
   };
+
+  const currentAssetSubType: AssetType | null =
+    sub === 'preset'
+      ? 'preset'
+      : sub?.startsWith('mount-')
+        ? (sub.replace('mount-', '') as AssetType)
+        : null;
 
   const activeMemCount = activeMemories.filter((m) => m.active).length;
   const importedPresets = assets.filter((a) => a.type === 'preset');
@@ -235,7 +383,7 @@ export const BookSettingsScreen: React.FC = () => {
             <div className="glass-card" style={{ overflow: 'hidden' }}>
               {row(<IconApi />, '驱动模型', activeTextApi ? activeTextApi.name : '未配置', 'model')}
               {row(<IconImage />, '生图模型', activeImgApi ? activeImgApi.name : '未配置', 'image-model')}
-              {row(<IconStyle />, '写作预设', presetSummary, 'preset')}
+              {row(<IconStyle />, '写作预设与篇幅', presetSummary, 'preset')}
               {row(<IconBook />, '阅读页面主题', rdMeta.name, 'reading-theme')}
             </div>
           </div>
@@ -254,18 +402,21 @@ export const BookSettingsScreen: React.FC = () => {
               <div>
                 <div style={{ fontSize: 13.5, fontWeight: 600 }}>本书开启成人向描写 (18+)</div>
                 <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 2 }}>
-                  {book.adultMode !== false
-                    ? '已开启：允许本书展开成人向感官与亲密剧情'
-                    : '已关闭：本书保持克制全年龄尺度'}
+                  {bookAdultOn
+                    ? '已开启：已解锁本书成人向写作预设与亲密剧情'
+                    : '已关闭：隐藏成人向写作预设，本书保持全年龄尺度'}
                 </div>
               </div>
               <div
                 onClick={async () => {
-                  const nextAdult = !(book.adultMode !== false);
-                  await updateBook({ ...book, adultMode: nextAdult });
+                  const nextAdult = !bookAdultOn;
+                  const curStyle = settings.styles.find((s) => s.id === book.styleId);
+                  const nextStyleId =
+                    !nextAdult && curStyle?.adultOnly ? 'st-cinematic' : book.styleId;
+                  await updateBook({ ...book, adultMode: nextAdult, styleId: nextStyleId });
                   showToast(nextAdult ? '已开启本书成人向模式' : '已关闭本书成人向模式');
                 }}
-                className={`switch ${book.adultMode !== false ? 'active' : ''}`}
+                className={`switch ${bookAdultOn ? 'active' : ''}`}
               />
             </div>
           )}
@@ -318,14 +469,22 @@ export const BookSettingsScreen: React.FC = () => {
           <span style={{ fontSize: 14.5, fontWeight: 600 }}>
             {sub ? subTitleMap[sub] : ''}
           </span>
-          <div style={{ minWidth: 68, textAlign: 'right' }}>
-            {(sub?.startsWith('mount-') || sub === 'preset') && (
-              <button
-                onClick={() => setImportSheetOpen(true)}
-                style={{ fontSize: 12, fontWeight: 600, color: 'var(--accent)' }}
-              >
-                + 导入
-              </button>
+          <div style={{ minWidth: 86, display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+            {currentAssetSubType && (
+              <>
+                <button
+                  onClick={() => openCreateSheet(currentAssetSubType)}
+                  style={{ fontSize: 12, fontWeight: 600, color: 'var(--accent)' }}
+                >
+                  + 新建
+                </button>
+                <button
+                  onClick={() => setImportSheetOpen(true)}
+                  style={{ fontSize: 12, fontWeight: 500, color: 'var(--ink-muted)' }}
+                >
+                  导入
+                </button>
+              </>
             )}
             {sub === 'memory' && (
               <button
@@ -339,7 +498,7 @@ export const BookSettingsScreen: React.FC = () => {
         </div>
 
         <div
-          className="no-scroll"
+          className="no-scroll scroll-col"
           style={{
             flex: 1,
             overflowY: 'auto',
@@ -459,12 +618,97 @@ export const BookSettingsScreen: React.FC = () => {
             </>
           )}
 
-          {/* Unified Writing Presets (Built-in detailed presets + Imported JSON presets) */}
+          {/* Unified Writing Presets + Word Length & Detail Level */}
           {sub === 'preset' && (
             <>
+              <div
+                className="glass-card"
+                style={{ padding: '14px 15px', display: 'flex', flexDirection: 'column', gap: 12 }}
+              >
+                <div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: 12,
+                      marginBottom: 6,
+                    }}
+                  >
+                    <span style={{ color: 'var(--ink-muted)' }}>每次生成大致字数</span>
+                    <span style={{ fontWeight: 600, color: 'var(--accent)' }}>约 {targetWords} 字</span>
+                  </div>
+                  <input
+                    type="range"
+                    className="glass-range"
+                    min={200}
+                    max={2500}
+                    step={100}
+                    value={targetWords}
+                    onChange={(e) =>
+                      updateSettings((s) => ({
+                        ...s,
+                        engine: { ...s.engine, targetWordCount: Number(e.target.value) },
+                      }))
+                    }
+                  />
+                  <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                    {WORD_COUNT_PRESETS.map((wc) => (
+                      <button
+                        key={wc}
+                        type="button"
+                        onClick={() =>
+                          updateSettings((s) => ({
+                            ...s,
+                            engine: { ...s.engine, targetWordCount: wc },
+                          }))
+                        }
+                        className={targetWords === wc ? 'btn-primary tactile' : 'btn-glass tactile'}
+                        style={{ flex: 1, height: 26, fontSize: 11 }}
+                      >
+                        {wc}字
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ paddingTop: 10, borderTop: '0.5px solid var(--divider)' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: 12,
+                      marginBottom: 7,
+                    }}
+                  >
+                    <span style={{ color: 'var(--ink-muted)' }}>描写详细程度</span>
+                    <span style={{ fontWeight: 600 }}>{activeDetailMeta.label}</span>
+                  </div>
+                  <div className="seg-track">
+                    {DETAIL_LEVEL_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          updateSettings((s) => ({
+                            ...s,
+                            engine: { ...s.engine, detailLevel: opt.id },
+                          }))
+                        }
+                        className={`seg-btn ${detailLevel === opt.id ? 'active' : ''}`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 6, lineHeight: 1.45 }}>
+                    {activeDetailMeta.desc}
+                  </div>
+                </div>
+              </div>
+
               {importedPresets.length > 0 && (
                 <div>
-                  <div className="set-group-title">已导入 / 自定义写作预设（可叠加）</div>
+                  <div className="set-group-title">已导入 / 自建写作预设（可叠加）</div>
                   <div className="glass-card" style={{ overflow: 'hidden' }}>
                     {importedPresets.map((a) => {
                       const on = book.mountedAssetIds.includes(a.id);
@@ -510,7 +754,7 @@ export const BookSettingsScreen: React.FC = () => {
                 />
               </div>
 
-              {settings.isAdult && adultPresets.length > 0 && (
+              {bookAdultOn && adultPresets.length > 0 && (
                 <div>
                   <div className="set-group-title" style={{ color: 'var(--accent)' }}>
                     成人向写作预设 (18+)
@@ -613,13 +857,22 @@ export const BookSettingsScreen: React.FC = () => {
                   <div style={{ fontSize: 13, color: 'var(--ink-muted)', marginBottom: 12 }}>
                     资产库中还没有此类资产
                   </div>
-                  <button
-                    onClick={() => setImportSheetOpen(true)}
-                    className="btn-primary tactile"
-                    style={{ height: 34, padding: '0 15px', fontSize: 12 }}
-                  >
-                    + 导入资产
-                  </button>
+                  <div style={{ display: 'flex', justifyContent: 'center', gap: 8 }}>
+                    <button
+                      onClick={() => openCreateSheet(type)}
+                      className="btn-primary tactile"
+                      style={{ height: 34, padding: '0 15px', fontSize: 12 }}
+                    >
+                      + 新建
+                    </button>
+                    <button
+                      onClick={() => setImportSheetOpen(true)}
+                      className="btn-glass tactile"
+                      style={{ height: 34, padding: '0 15px', fontSize: 12 }}
+                    >
+                      导入文件
+                    </button>
+                  </div>
                 </div>
               );
             }
@@ -947,6 +1200,154 @@ export const BookSettingsScreen: React.FC = () => {
           添加到本书记忆
         </button>
       </BottomSheet>
+
+      {/* Inline "+ 新建" Asset Creation Sheet */}
+      <BottomSheet
+        open={Boolean(createType)}
+        title={
+          createType === 'character'
+            ? '新建角色卡并挂载'
+            : createType === 'worldbook'
+              ? '新建世界书并挂载'
+              : createType === 'preset'
+                ? '新建写作预设并挂载'
+                : '新建正则规则并挂载'
+        }
+        onClose={() => setCreateType(null)}
+      >
+        <div>
+          <div className="set-group-title">名称</div>
+          <input
+            className="field"
+            placeholder={
+              createType === 'character'
+                ? '角色姓名'
+                : createType === 'worldbook'
+                  ? '世界书名称'
+                  : createType === 'preset'
+                    ? '写作预设名称'
+                    : '正则规则名称'
+            }
+            value={cName}
+            onChange={(e) => setCName(e.target.value)}
+          />
+        </div>
+        <div>
+          <div className="set-group-title">简介</div>
+          <input
+            className="field"
+            placeholder="一句话说明用途或特点…"
+            value={cBio}
+            onChange={(e) => setCBio(e.target.value)}
+          />
+        </div>
+
+        {createType === 'character' && (
+          <>
+            <div>
+              <div className="set-group-title">外貌、背景与性格设定</div>
+              <textarea
+                className="field"
+                rows={3}
+                placeholder="描述角色的身份背景、性格特征与说话风格…"
+                value={cField1}
+                onChange={(e) => setCField1(e.target.value)}
+              />
+            </div>
+            <div>
+              <div className="set-group-title">开场白（可选）</div>
+              <textarea
+                className="field"
+                rows={2}
+                placeholder="酒馆对戏或初遇时的台词…"
+                value={cField2}
+                onChange={(e) => setCField2(e.target.value)}
+              />
+            </div>
+          </>
+        )}
+
+        {createType === 'worldbook' && (
+          <>
+            <div>
+              <div className="set-group-title">首条词条触发关键词（逗号分隔，留空为常驻）</div>
+              <input
+                className="field"
+                placeholder="例如：旧港口, 雾灯（留空则始终生效）"
+                value={cField1}
+                onChange={(e) => setCField1(e.target.value)}
+              />
+            </div>
+            <div>
+              <div className="set-group-title">首条设定内容</div>
+              <textarea
+                className="field"
+                rows={3}
+                placeholder="写下世界法则、势力关系、地点细节等，稍后可在资产库继续添加更多词条…"
+                value={cField2}
+                onChange={(e) => setCField2(e.target.value)}
+              />
+            </div>
+          </>
+        )}
+
+        {createType === 'preset' && (
+          <>
+            <div>
+              <div className="set-group-title">系统提示词 (System Prompt)</div>
+              <textarea
+                className="field"
+                rows={4}
+                placeholder="写下叙事视角、文风偏好、禁词要求或结构指令…"
+                value={cField1}
+                onChange={(e) => setCField1(e.target.value)}
+              />
+            </div>
+            <div>
+              <div className="set-group-title">尾置约束（可选）</div>
+              <textarea
+                className="field"
+                rows={2}
+                placeholder="贴近正文结尾追加的强约束指令…"
+                value={cField2}
+                onChange={(e) => setCField2(e.target.value)}
+              />
+            </div>
+          </>
+        )}
+
+        {createType === 'rule' && (
+          <>
+            <div>
+              <div className="set-group-title">匹配正则 (Find Regex)</div>
+              <input
+                className="field"
+                placeholder="例如：/[“&quot;]([^”&quot;]+)[”&quot;]/g"
+                value={cField1}
+                onChange={(e) => setCField1(e.target.value)}
+              />
+            </div>
+            <div>
+              <div className="set-group-title">替换为 (Replace String)</div>
+              <input
+                className="field"
+                placeholder="例如：「$1」"
+                value={cField2}
+                onChange={(e) => setCField2(e.target.value)}
+              />
+            </div>
+          </>
+        )}
+
+        <button
+          onClick={handleSaveNewAsset}
+          className="btn-primary tactile"
+          style={{ height: 42, fontSize: 13, marginTop: 4 }}
+        >
+          新建并挂载到本书
+        </button>
+      </BottomSheet>
     </section>
   );
 };
+

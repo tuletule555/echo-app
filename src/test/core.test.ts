@@ -567,7 +567,8 @@ describe('Context Composer, Implicit Theater Parser & API Gateways', () => {
       },
       prompt,
     });
-    expect(imgRes.blob.size).toBeGreaterThan(0);
+    expect(imgRes.blob).toBeDefined();
+    expect(imgRes.blob?.size).toBeGreaterThan(0);
 
     vi.unstubAllGlobals();
   });
@@ -802,6 +803,114 @@ describe('Context Composer, Implicit Theater Parser & API Gateways', () => {
     expect(sysSafe).toContain('保持健康克制的出版物尺度');
     expect(sysSafe.split('白狐一族在月圆之夜会显出九尾。').length - 1).toBe(1);
   });
+
+  it('inherits previous chapter continuity, injects target word count / detail level, and supports suggest_instruction', () => {
+    const settings = createDefaultGlobalSettings();
+    settings.engine.targetWordCount = 1200;
+    settings.engine.detailLevel = 'immersive';
+
+    // All built-in presets should contain rich, detailed literary prompts
+    expect(DEFAULT_STYLES.every((s) => s.prompt.length >= 55)).toBe(true);
+
+    const book = {
+      id: 'b-ch2',
+      title: '长夜来信',
+      genre: '悬疑',
+      adultMode: false,
+      chapters: [
+        { id: 'ch1', title: '第一章 · 雾夜', index: 1, rootNodeId: 'n1', createdAt: 1, updatedAt: 1 },
+        { id: 'ch2', title: '第二章 · 钟楼', index: 2, rootNodeId: null, createdAt: 2, updatedAt: 2 },
+      ],
+      activeChapterId: 'ch2',
+      progress: 30,
+      apiId: null,
+      imageApiId: null,
+      styleId: 'st-cinematic',
+      readingTheme: 'follow' as const,
+      presentCharIds: [],
+      mountedAssetIds: [],
+      authorsNote: { text: '', depth: 4, enabled: false },
+      tavernCompat: { recursiveLore: true, charNote: true, macros: true, syncChatMemory: true },
+      createdAt: 1,
+      updatedAt: 2,
+    };
+
+    const composedContinue = composeNarrativePrompt({
+      book,
+      chapterTitle: '第二章 · 钟楼',
+      activePath: [],
+      previousChapterExcerpt: '【上一章「第一章 · 雾夜」结尾实录】\n钟声在十二点敲响，他在信封里摸到一把冰凉的黄铜钥匙。',
+      mountedAssets: [],
+      memories: [],
+      style: settings.styles[0],
+      settings,
+      task: { type: 'continue', userAppended: true },
+    });
+
+    const sys = composedContinue.messages[0].content;
+    const usr = composedContinue.messages[composedContinue.messages.length - 1].content;
+    expect(sys).toContain('约 1200 字左右');
+    expect(sys).toContain('极致沉浸');
+    expect(usr).toContain('黄铜钥匙');
+    expect(usr).toContain('第一章 · 雾夜');
+    expect(usr).toContain('读者/主角刚在文末给出了最新动作或对白');
+
+    const composedDraft = composeNarrativePrompt({
+      book,
+      chapterTitle: '第二章 · 钟楼',
+      activePath: [],
+      previousChapterExcerpt: '【上一章「第一章 · 雾夜」结尾实录】\n他在信封里摸到一把黄铜钥匙。',
+      mountedAssets: [],
+      memories: [],
+      style: settings.styles[0],
+      settings,
+      task: { type: 'suggest_instruction' },
+    });
+
+    const draftUserPrompt = composedDraft.messages[composedDraft.messages.length - 1].content;
+    expect(draftUserPrompt).toContain('续写指令');
+    expect(draftUserPrompt).toContain('黄铜钥匙');
+  });
+
+  it('falls back gracefully to remoteUrl when image CDN blocks CORS blob fetch', async () => {
+    const remotePng =
+      'https://us2-api.tuba.ink/api/tuba/generated-images/2026/12/16/dd2c165c028d41798eb8c5377a1f4588.png';
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/images/generations')) {
+        return new Response(
+          JSON.stringify({ data: [{ url: remotePng }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      // Simulate browser CORS failure when fetching static image URL
+      throw new TypeError('Failed to fetch');
+    }) as typeof fetch;
+
+    try {
+      const res = await generateIllustration({
+        api: {
+          id: 'img-cors',
+          provider: 'openai_img',
+          protocol: 'openai',
+          name: 'Tuba Image',
+          url: 'https://us2-api.tuba.ink/v1',
+          key: 'sk-test',
+          model: 'flux-pro',
+          latency: '未测速',
+          ok: true,
+        },
+        prompt: 'misty lantern night in an old harbor',
+      });
+      expect(res.blob).toBeUndefined();
+      expect(res.remoteUrl).toBe(remotePng);
+      expect(res.mimeType).toBe('image/png');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
+
 
 

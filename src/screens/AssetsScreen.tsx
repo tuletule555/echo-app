@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useEchoStore } from '@/store/useEchoStore';
 import { AvatarCircle } from '@/components/Avatar';
 import { BottomSheet } from '@/components/BottomSheet';
-import { IconRule, IconSettings, IconStyle, IconWorld } from '@/components/Icons';
+import { IconRule, IconSettings, IconStyle, IconTrash, IconWorld } from '@/components/Icons';
 import { makeId } from '@/core/narrative/storyTree';
 import type { Asset, AssetType, LorebookEntry, RegexPlacement } from '@/types/models';
 
@@ -13,6 +13,13 @@ const FILTER_TABS: Array<{ key: 'all' | AssetType; label: string }> = [
   { key: 'preset', label: '预设' },
   { key: 'rule', label: '规则' },
 ];
+
+const EDIT_SHEET_TITLES: Record<AssetType, string> = {
+  character: '编辑角色卡',
+  worldbook: '编辑世界书',
+  preset: '编辑写作预设',
+  rule: '编辑正则规则',
+};
 
 export const AssetsScreen: React.FC = () => {
   const assets = useEchoStore((s) => s.assets);
@@ -62,6 +69,17 @@ export const AssetsScreen: React.FC = () => {
     setDraftEntries(a.worldbookData?.entries ?? []);
     setNewEntryKeys('');
     setNewEntryContent('');
+  };
+
+  const confirmDeleteAsset = (target: Asset, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    openConfirm({
+      title: '删除资产',
+      message: `确定永久删除「${target.name}」？已挂载该资产的书目会自动解绑。`,
+      okLabel: '删除',
+      danger: true,
+      onConfirm: () => deleteAsset(target.id),
+    });
   };
 
   const handleSaveDetail = async () => {
@@ -310,9 +328,17 @@ export const AssetsScreen: React.FC = () => {
               const Icon =
                 a.type === 'worldbook' ? IconWorld : a.type === 'preset' ? IconStyle : IconRule;
               return (
-                <button
+                <div
                   key={a.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => openDetail(a)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      openDetail(a);
+                    }
+                  }}
                   className="glass-card tactile"
                   style={{
                     padding: 13,
@@ -321,6 +347,7 @@ export const AssetsScreen: React.FC = () => {
                     flexDirection: 'column',
                     gap: 8,
                     minHeight: 126,
+                    cursor: 'pointer',
                   }}
                 >
                   <div
@@ -328,6 +355,7 @@ export const AssetsScreen: React.FC = () => {
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
+                      gap: 4,
                     }}
                   >
                     {a.type === 'character' ? (
@@ -346,7 +374,29 @@ export const AssetsScreen: React.FC = () => {
                         <Icon size={18} />
                       </span>
                     )}
-                    <span style={{ fontSize: 10, color: 'var(--ink-faint)' }}>{a.tag}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          color: 'var(--ink-faint)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {a.tag}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => confirmDeleteAsset(a, e)}
+                        className="card-del-btn"
+                        style={{ width: 22, height: 22 }}
+                        title={`删除「${a.name}」`}
+                        aria-label={`删除「${a.name}」`}
+                      >
+                        <IconTrash size={12.5} />
+                      </button>
+                    </div>
                   </div>
                   <div>
                     <div
@@ -366,7 +416,7 @@ export const AssetsScreen: React.FC = () => {
                       {a.bio}
                     </div>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -398,7 +448,7 @@ export const AssetsScreen: React.FC = () => {
       {/* Asset Detail & Editor Sheet */}
       <BottomSheet
         open={Boolean(editing)}
-        title={editing?.name || '资产详情'}
+        title={editing ? EDIT_SHEET_TITLES[editing.type] : '资产详情'}
         onClose={() => setEditing(null)}
         rightAction={
           editing ? (
@@ -406,13 +456,7 @@ export const AssetsScreen: React.FC = () => {
               onClick={() => {
                 const target = editing;
                 setEditing(null);
-                openConfirm({
-                  title: '删除资产',
-                  message: `确定永久删除「${target.name}」？已挂载该资产的书目会自动解绑。`,
-                  okLabel: '删除',
-                  danger: true,
-                  onConfirm: () => deleteAsset(target.id),
-                });
+                confirmDeleteAsset(target);
               }}
               style={{ fontSize: 12, color: 'var(--danger)', fontWeight: 500 }}
             >
@@ -423,13 +467,12 @@ export const AssetsScreen: React.FC = () => {
       >
         {editing && (
           <>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-              {editing.type === 'character' && <AvatarCircle asset={editing} size={46} />}
-              <div>
-                <div style={{ fontSize: 14.5, fontWeight: 600 }}>{editing.name}</div>
-                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{editing.tag}</div>
+            {editing.type === 'character' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+                <AvatarCircle asset={editing} size={44} />
+                <span className="badge-default">{editing.tag}</span>
               </div>
-            </div>
+            )}
 
             <div>
               <div className="set-group-title">名称</div>

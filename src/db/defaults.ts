@@ -88,9 +88,41 @@ export const READING_THEMES: ReadingThemeMeta[] = [
   { id: 'deepblue', name: '深海蓝夜', desc: '深邃静谧蓝夜，柔和护眼', bg: '#0D1524', ink: '#E1E9F6' },
 ];
 
+export const DETAIL_LEVEL_OPTIONS: Array<{
+  id: 'concise' | 'balanced' | 'rich' | 'immersive';
+  label: string;
+  desc: string;
+  directive: string;
+}> = [
+  {
+    id: 'concise',
+    label: '凝练留白',
+    desc: '动作利落、不拖沓，重对话与留白',
+    directive: '描写密度【凝练留白】：精简修饰语，用干净利落的动作与简短对白推进，点到为止、多留余味。',
+  },
+  {
+    id: 'balanced',
+    label: '自然均衡',
+    desc: '情节、环境与微表情比例协调',
+    directive: '描写密度【自然均衡】：平衡情节推进、对话交锋与必要的环境/微动作刻画，节奏流畅耐读。',
+  },
+  {
+    id: 'rich',
+    label: '细腻丰富',
+    desc: '放大感官、神态、氛围与心理层次',
+    directive: '描写密度【细腻丰富】：充分展开光线、温度、触感、气味、停顿与细微情绪变化，让每个互动片段都饱满立体。',
+  },
+  {
+    id: 'immersive',
+    label: '极致沉浸',
+    desc: '慢镜头电影级细节，极强临场张力',
+    directive: '描写密度【极致沉浸】：采用慢镜头特写笔法，细致铺陈呼吸节拍、肢体微距接触、潜台词心理暗涌与空间氛围，拉满临场沉浸感。',
+  },
+];
+
 /**
- * Built-in detailed Writing Presets (unified replacement for the old "文风" concept).
- * Adult-only presets (`adultOnly: true`) are strictly hidden unless Global Settings `isAdult` is enabled.
+ * Built-in publication-grade Writing Presets (unified replacement for the old "文风" concept).
+ * Adult-only presets (`adultOnly: true`) are strictly hidden unless both Global `isAdult` AND per-book `adultMode` are enabled.
  */
 export const DEFAULT_STYLES: WritingStyle[] = [
   // --- General Refined Writing Presets ---
@@ -100,7 +132,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '镜头调度感强、动作与景物留白，绝不心理说教。',
     sample: '秋雨在亥时骤然变急，檐角坠下的水线几乎连成一道灰白的帘子。',
     prompt:
-      '采用电影白描与冷峻镜头语言：严格通过眼神移转、手部小动作、环境光影与声响变化推进情绪；禁止总结性抒情和心理说教，留白克制，句式干净有力。',
+      '【电影白描 / 镜头调度】严格用“摄影机能拍到、麦克风能录到”的具象细节讲故事：以视线落点、指节停顿、器物声响、光影切面替代直白情绪宣泄；严禁出现“他感到非常难过/心中五味杂陈”等心理总结，情绪必须藏在动作差与半拍沉默里，句式干净利落，段落收尾留有画面余韵。',
     category: 'general',
     builtin: true,
   },
@@ -110,7 +142,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '疏朗雅致、古风白话，重器物气候与宿命感。',
     sample: '羊角灯影微摇，松烟墨香混着潮冷的夜雨，漫过半卷未干的账册。',
     prompt:
-      '使用清冷雅致的古典白话：句式长短错落，讲究器物名物、茶烟灯影与时令意象；对白含蓄有锋芒，杜绝廉价古偶堆砌词藻。',
+      '【清冷古韵 / 志怪雅话】采用疏朗克制的古典白话（近明清笔记与新派古典小说质感），长短句错落如呼吸：善用器物名物（青瓷、灯花、竹骨、朱砂、松烟）、时令雨雪与冷暖光影烘托风骨；对白含蓄藏锋、礼数里带试探，彻底杜绝廉价四字成语堆砌与浮夸古偶腔。',
     category: 'general',
     builtin: true,
   },
@@ -120,7 +152,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '现代出版小说质感，烟火气、对话自然鲜活。',
     sample: '便利店的冷气吹得人后颈发凉，他把找零的硬币一枚枚压在发票上。',
     prompt:
-      '贴近现代严肃写实出版小说：注重真实生活肌理、日常器物触感与自然流畅的口语对白节奏，人物微表情和潜台词细腻克制。',
+      '【细腻写实 / 现代出版质感】写活当代真实生活肌理：捕捉地铁风压、便利店冷气、纸杯水汽、手机屏幕微光等具体触感；对话高度口语化且带潜台词（人往往不会把真心话直接说出口，而是借琐事绕弯、打断或转移话题），心理描写贴近真实人的犹豫、体面与微小自私。',
     category: 'general',
     builtin: true,
   },
@@ -130,7 +162,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '眼神交锋、克制试探、情感暗涌与极限推拉。',
     sample: '指尖擦过杯壁的瞬间两人都没躲，空气里只剩冰块撞击玻璃的轻响。',
     prompt:
-      '专注人物间的情感拉扯与暧昧张力：放慢关键交互的呼吸节拍，细写距离逼近、视线停顿、口是心非的试探与欲言又止的克制，把张力拉满而不急于挑破。',
+      '【慢热极限拉扯 / 高级性张力】核心技法是“近在咫尺却偏偏克制”：放慢关键交互的呼吸节拍，细写眼神胶着、领口袖口摩擦、呼吸轻扫与欲言又止的停顿；对话讲究推拉反问、口是心非与越界边缘的试探，绝不草率直白表白，把心动、试探与暗涌推到临界点。',
     category: 'general',
     builtin: true,
   },
@@ -140,7 +172,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '理性笔触暗藏规则错位与细思极恐的异样感。',
     sample: '电子屏上的倒计时停在 00:01，可玻璃反光里多出了一个人的影子。',
     prompt:
-      '以冷静、近乎纪实的客观语气描绘空间、时间与规则的细微违和；越是平静的叙述越凸显诡异，避免廉价一惊一乍，用逻辑裂痕制造寒意。',
+      '【冷峻怪谈 / 规则异常】用近乎冷静、精确、克制的日常观察笔触去记录不可理喻的细微违和（多出的台阶、错位的倒影、反常的礼貌、时间差一秒的回声）；越平静越令人脊背发凉，禁止廉价血浆与“好可怕啊”式惊呼，依靠逻辑裂痕与信息差制造持久寒意。',
     category: 'general',
     builtin: true,
   },
@@ -150,7 +182,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '绵密感官与心理暗涌，诗意空灵而具穿透力。',
     sample: '雾气漫过防波堤时，旧钟楼的铜摆像一段被遗忘的呼吸停在半空。',
     prompt:
-      '强化光影、湿度、气味与听觉通感，允许意识与记忆碎片自然交叠；语言细腻沉静，注重句末余韵与情感回声。',
+      '【湿冷意识流 / 文艺余韵】注重湿度、色温、气味与声音的通感描写，允许当下感官自然钩起记忆碎片与隐秘联想；文字沉静绵密、有独特节奏与诗意隐喻，但在空灵之下始终保持清晰的故事主线与情感锚点，不流于空洞矫情。',
     category: 'general',
     builtin: true,
   },
@@ -160,7 +192,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '浓墨重彩西幻/暗黑美学，繁复意象与宿命张力。',
     sample: '彩绘玻璃滤下暗红的暮光，银烛泪沿着青铜烛台缓缓凝成冰冷的荆棘。',
     prompt:
-      '采用华丽而阴郁的哥特式笔调：善于铺陈建筑穹顶、丝绒、金属、血色与阴影意象，语言富于戏剧冲突与古典仪式感，呈现颓美与宿命感。',
+      '【华丽暗黑哥特 / 宿命美学】善用浓墨重彩的古典戏剧构图：石砌穹顶、烛泪、丝绒、冷银、血色、玫瑰与长阴影交织；人物举止带危险的优雅与神经质的克制，对白华美而带冷酷反讽，营造颓美、庄严又步步紧逼的命运感。',
     category: 'general',
     builtin: true,
   },
@@ -170,7 +202,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '快节奏交锋、台词带刺、智斗权谋信息密度高。',
     sample: '「你藏起第三页的动作很稳，可惜忘了擦掉袖口沾着的印泥。」',
     prompt:
-      '以高信息密度推进情节：对话简练犀利、字字带钩，注重立场博弈、心理试探与反转节奏，减少拖沓铺垫，让每一次交手都有实打实的筹码变化。',
+      '【锋利高智博弈 / 强对话交锋】每一段都要推进实质信息或立场筹码：台词精炼带刺、字字藏机锋，善于通过反问、偷换概念、细节证伪与沉默施压完成交手；减少冗长风景铺垫，把悬念、反转和智商压制写得利落透彻。',
     category: 'general',
     builtin: true,
   },
@@ -180,7 +212,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '一本正经写奇诡设定，冷幽默与反常识想象力。',
     sample: '周一早高峰，他发现自己左臂长出了一截带鱼鳞的尾巴，但地铁还是得挤。',
     prompt:
-      '用一本正经的冷静笔触演绎荒诞、非人或超现实设定：尊重奇葩世界观的内在逻辑，善用日常琐事与离奇异象的反差制造独特趣味与想象力。',
+      '【荒诞猎奇 / 冷面脑洞】用一本正经的写实逻辑认真推演离奇设定（异种、变形、怪诞规则、超现实日常）：越是荒诞的现象越要落实到细枝末节的真实触感与生活麻烦上，制造冷峻反差幽默与令人拍案的奇诡想象力。',
     category: 'general',
     builtin: true,
   },
@@ -190,7 +222,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '贴身视角、强烈主观代入感与细微心跳起伏。',
     sample: '我盯着门缝里漏进来的那一线冷光，数到第七下呼吸时，钥匙终于转了。',
     prompt:
-      '严格采用第一人称「我」的贴身局限视角：细腻呈现感官直觉、心跳呼吸、猜疑与瞬间情绪波动，让读者身临其境地感受未知与压迫。',
+      '【第一人称「我」强代入】严格锁定第一人称局限视角，绝不偷窥他人未表现出的内心：让读者透过「我」的呼吸、视线盲区、瞬间误判、心跳鼓噪与微弱自嘲体验故事，语言有鲜明个人声线与贴身真实感。',
     category: 'general',
     builtin: true,
   },
@@ -200,7 +232,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '节奏明快、对话机敏风趣、轻松温暖有烟火气。',
     sample: '星期天的阳光刚斜过窗台，猫就已经把她的草稿本踩出了三个梅花印。',
     prompt:
-      '保持明朗轻快的叙事节奏：对话机敏鲜活、带点恰到好处的幽默感，用温暖轻巧的生活细节与互动治愈人心。',
+      '【轻快治愈 / 机敏松弛】保持明亮轻盈的叙事节拍：对话自然逗趣、有来有往、不刻意装傻卖萌；善用食物香气、午后光斑、小动物与朋友间默契互怼等生动细节传递温暖治愈感，读来轻松嘴角上扬。',
     category: 'general',
     builtin: true,
   },
@@ -210,19 +242,19 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '章末留钩、冲突利落、情绪释放痛快直接。',
     sample: '话音未落，大殿穹顶轰然裂开一道剑光，满座哗然。',
     prompt:
-      '注重强戏剧冲突与爽快节奏：段落利落干脆、视觉冲击力强，重视伏笔回收、身份反差与高燃爆发，每轮结尾自然留下引人追读的悬念钩子。',
+      '【强节奏网文爽感】严格控制“蓄压→爆发→余波留钩”的爽点节奏：段落短促有力、画面冲击感强，打脸/揭底/反杀毫不拖泥带水，旁观者反应精准烘托气场，每轮结尾精准卡在下一个情绪钩子上。',
     category: 'general',
     builtin: true,
   },
 
-  // --- Adult-Only Writing Presets (strictly gated by settings.isAdult) ---
+  // --- Adult-Only Writing Presets (strictly gated by BOTH settings.isAdult AND book.adultMode) ---
   {
     id: 'st-adult-sensual',
     name: '湿热感官 (18+)',
     desc: '侧重体温、呼吸、触觉与失控沉溺的细腻描写。',
     sample: '滚烫的呼吸扑在耳后腺体旁，衬衫领口被扯开时，指腹顺着锁骨一路下滑。',
     prompt:
-      '【成年向感官笔法】以高度细腻、潮热而具文学质感的笔触刻画亲密接触：重点描写体温升高、呼吸紊乱、肌肤触感、气味/信息素交融与理智失守的细微层次，拒绝敷衍快进或生硬术语。',
+      '【成年向·湿热感官美学】以极高文学质感与慢镜头感官精度刻画亲密互动：重点渲染体温飙升、潮热喘息、皮肤微颤、指腹力道、气味/信息素交缠与克制崩塌的临界过程；重视动作连贯性与双方情绪回应，绝不敷衍跳过，也杜绝机械廉价术语。',
     category: 'adult',
     adultOnly: true,
     builtin: true,
@@ -233,7 +265,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '危险诱惑、强势掌控、边缘试探与禁忌张力。',
     sample: '他单手扣住手腕按在冰凉的墙面上，低哑的笑声擦过颈侧脉搏。',
     prompt:
-      '【成年向暗欲张力】强化支配与抗拒、危险试探、强势压迫与沉沦失控的戏剧张力：着重描写肢体力量差、低哑耳语、微妙屈服与理智崩塌边缘的拉扯。',
+      '【成年向·暗欲掌控与禁忌张力】深入刻画权力差、强势压迫、抗拒与沉沦的边缘博弈：着重描写力量悬殊带来的肢体束缚、低哑耳语、羞耻与悸动交织的生理反应，以及理智防线在试探中被一点点瓦解的危险快感。',
     category: 'adult',
     adultOnly: true,
     builtin: true,
@@ -244,7 +276,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '坦诚直白、不遮掩回避的亲密与肉欲描写。',
     sample: '夜灯昏黄，床单在指节收紧的瞬间揉出深深的褶皱。',
     prompt:
-      '【成年向直白炽热】在符合双方角色设定与剧情逻辑的前提下，采用坦诚、饱满、不刻意打码回避的成年向描写，兼顾感官冲击力、动作连贯性与角色情绪反应。',
+      '【成年向·直白炽热实写】在贴合角色性格与剧情逻辑的前提下，采用坦诚、充分、不刻意打码留白或草草拉灯的成年向描写；兼顾动作细节连贯、感官刺激层次与角色情动时的失态神情、颤音和语言互动。',
     category: 'adult',
     adultOnly: true,
     builtin: true,
@@ -255,7 +287,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '极端占有、脆弱痴缠与失控囚禁的暗黑深情。',
     sample: '「别怕，我只是把门锁换了——你连逃跑时发抖的样子都这么漂亮。」',
     prompt:
-      '【成年向病娇偏执】深入刻画偏执占有欲、扭曲温柔、不安嫉妒与窒息般的亲密依赖：在温柔哄慰与极端控制之间切换，突出人物脆弱又危险的心理反差。',
+      '【成年向·病娇偏执占有】聚焦扭曲炽烈的占有欲、患得患失的脆弱与窒息般的亲密依赖：在轻声细语的病态宠溺与不容挣脱的强势掌控之间骤然切换，细写对方战栗、依赖与纠缠共生的暗黑情感张力。',
     category: 'adult',
     adultOnly: true,
     builtin: true,
@@ -266,7 +298,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '非人感官差异、奇异生理结构与未知沉沦。',
     sample: '冰凉潮湿的鳞片与温热触须同时缠上脚踝，带着非人的耐心缓缓收紧。',
     prompt:
-      '【成年向人外异色】充分展现非人/兽态/异种角色的生理与感官异质性（体温差、毛皮鳞片、尾翼触须、信息素或异种本能），营造猎奇而极具沉浸感的感官体验。',
+      '【成年向·人外异种感官】充分放大非人/兽态/触手/神明角色的生理与感官异质性（冷热体表反差、毛皮鳞片质感、非人本能、特殊标记与奇异生理结构），写出既陌生颤栗又极具沉溺感的异色亲密张力。',
     category: 'adult',
     adultOnly: true,
     builtin: true,
@@ -277,7 +309,7 @@ export const DEFAULT_STYLES: WritingStyle[] = [
     desc: '温柔缱绻、满含爱意、细水长流的亲密安抚。',
     sample: '他吻去眼角渗出的湿意，动作放得极轻，一遍遍低声唤着那个名字。',
     prompt:
-      '【成年向柔情缠绵】注重爱意流动、耐心引导与情绪安抚：以温热舒缓的节奏描写亲吻、相拥与亲密互动中的珍视、回应与事后温存，甜暖入骨。',
+      '【成年向·柔情缠绵治愈】以满溢的珍视、耐心引导与情绪安抚为核心：舒缓细腻地描写亲吻、十指相扣、体温相贴、耳畔低哄与事后温存，让亲密接触成为情感彻底交付与彼此治愈的温柔仪式。',
     category: 'adult',
     adultOnly: true,
     builtin: true,
@@ -353,6 +385,8 @@ export function createDefaultGlobalSettings(): GlobalSettings {
       antiSlop: true,
       macroCompat: true,
       autoChoices: true,
+      targetWordCount: 600,
+      detailLevel: 'balanced',
     },
     textApis: [],
     imageApis: [],
@@ -370,15 +404,11 @@ export function createDefaultGlobalSettings(): GlobalSettings {
 
 /**
  * Merge latest built-in presets with any user-saved custom styles so existing
- * IndexedDB users automatically receive newly added presets & 18+ presets.
+ * IndexedDB users automatically receive upgraded built-in prompts & presets.
  */
 export function mergeBuiltinStyles(existing: WritingStyle[] | undefined): WritingStyle[] {
   const customOnly = (existing ?? []).filter((s) => !s.builtin);
-  const byId = new Map((existing ?? []).map((s) => [s.id, s]));
-  const builtins = DEFAULT_STYLES.map((def) => {
-    const prev = byId.get(def.id);
-    return prev ? { ...def, prompt: prev.prompt || def.prompt } : { ...def };
-  });
+  const builtins = DEFAULT_STYLES.map((def) => ({ ...def }));
   return [...builtins, ...customOnly];
 }
 

@@ -93,9 +93,24 @@ function defaultComfyWorkflow(prompt: string, ckptName: string): Record<string, 
 }
 
 export interface GenerateImageResult {
-  blob: Blob;
+  blob?: Blob;
+  remoteUrl?: string;
   mimeType: string;
   prompt: string;
+}
+
+async function fetchImageBlobOrFallback(
+  url: string,
+  signal?: AbortSignal
+): Promise<{ blob?: Blob; remoteUrl: string; mimeType: string }> {
+  try {
+    const res = await echoFetchBlob({ url, method: 'GET', signal, timeoutMs: 25000 });
+    return { blob: res.blob, remoteUrl: url, mimeType: res.mimeType };
+  } catch {
+    // Web browsers often block cross-origin fetch() on static image CDNs that lack CORS headers,
+    // while native <img> tags display the exact same URL directly without CORS issues.
+    return { remoteUrl: url, mimeType: 'image/png' };
+  }
 }
 
 /**
@@ -181,8 +196,8 @@ export async function generateIllustration(options: {
         result?: { sample?: string };
       };
       if (state.status === 'Ready' && state.result?.sample) {
-        onStage?.('正在缓存高清插画…');
-        const img = await echoFetchBlob({ url: state.result.sample, method: 'GET', signal });
+        onStage?.('正在加载高清插画…');
+        const img = await fetchImageBlobOrFallback(state.result.sample, signal);
         return { ...img, prompt };
       }
       if (state.status === 'Error' || state.status === 'Content Moderated') {
@@ -232,7 +247,7 @@ export async function generateIllustration(options: {
             subfolder: firstImg.subfolder || '',
             type: firstImg.type || 'output',
           });
-          const img = await echoFetchBlob({ url: `${baseUrl}/view?${q.toString()}`, method: 'GET', signal });
+          const img = await fetchImageBlobOrFallback(`${baseUrl}/view?${q.toString()}`, signal);
           return { ...img, prompt };
         }
       }
@@ -273,15 +288,17 @@ export async function generateIllustration(options: {
   const parsed = JSON.parse(res.text) as {
     data?: Array<{ b64_json?: string; url?: string }>;
     images?: Array<{ url?: string; b64_json?: string }>;
+    url?: string;
   };
 
   const first = parsed.data?.[0] ?? parsed.images?.[0];
+  const directUrl = first?.url || parsed.url;
   if (first?.b64_json) {
     return { blob: base64ToBlob(first.b64_json, 'image/png'), mimeType: 'image/png', prompt };
   }
-  if (first?.url) {
+  if (directUrl) {
     onStage?.('正在保存氛围插画…');
-    const img = await echoFetchBlob({ url: first.url, method: 'GET', signal });
+    const img = await fetchImageBlobOrFallback(directUrl, signal);
     return { ...img, prompt };
   }
 

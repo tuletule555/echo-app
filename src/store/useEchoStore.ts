@@ -81,6 +81,7 @@ interface EchoStore {
   assets: Asset[];
   activeNodes: StoryNode[];
   activeMemories: MemoryEntry[];
+  previousChapterExcerpt: string;
 
   screen: ScreenId;
   prevScreen: 'home' | 'assets';
@@ -104,6 +105,7 @@ interface EchoStore {
 
   stream: StreamState;
   choicesLoading: boolean;
+  directorDraftLoading: boolean;
   illustratingNodeId: string | null;
   illustratingStage: string;
   illustrationError: { nodeId: string; message: string } | null;
@@ -168,6 +170,7 @@ interface EchoStore {
   runRewriteTurn: (firstNodeId: string, lastNodeId: string) => Promise<void>;
   runForkBranchNode: (nodeId: string, instruction?: string) => Promise<void>;
   generateChoices: (silent?: boolean) => Promise<void>;
+  generateDirectorInstruction: () => Promise<string | null>;
   clearChoices: () => Promise<void>;
   retryLastStream: () => Promise<void>;
   clearStreamError: () => void;
@@ -194,6 +197,56 @@ interface EchoStore {
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let activeStreamAbort: AbortController | null = null;
+
+/**
+ * Loads the trailing paragraphs of the immediately preceding chapter (plus brief earlier chapter titles)
+ * so Chapter 2+ seamlessly retains memory & scene continuity from Chapter 1.
+ */
+async function loadPreviousChapterExcerpt(book: Book): Promise<string> {
+  const chIdx = book.chapters.findIndex((c) => c.id === book.activeChapterId);
+  if (chIdx <= 0) return '';
+
+  const parts: string[] = [];
+  if (chIdx > 1) {
+    const earlier = book.chapters
+      .slice(0, chIdx - 1)
+      .map((c) => c.title)
+      .join(' → ');
+    parts.push(`更早章节脉络：${earlier}`);
+  }
+
+  // Walk backwards to find the most recent non-empty previous chapter
+  for (let i = chIdx - 1; i >= 0; i--) {
+    const prevCh = book.chapters[i];
+    const prevNodes = await repo.listChapterNodes(book.id, prevCh.id);
+    const prevPath = getActivePath(prevNodes, prevCh.rootNodeId);
+    if (!prevPath.length) continue;
+
+    const tailLines: string[] = [];
+    let chars = 0;
+    for (let j = prevPath.length - 1; j >= 0; j--) {
+      const v = getActiveVariant(prevPath[j]);
+      if (!v?.text) continue;
+      const line = v.speaker ? `${v.speaker}：${v.text}` : v.text;
+      if (tailLines.length > 0 && chars + line.length > 1600) break;
+      tailLines.unshift(line);
+      chars += line.length;
+    }
+    if (tailLines.length) {
+      parts.push(`上一章《${prevCh.title}》结尾片段：\n${tailLines.join('\n\n')}`);
+      break;
+    }
+  }
+
+  return parts.join('\n\n');
+}
+
+function getEffectiveMaxTokens(settings: GlobalSettings): number {
+  const target = settings.engine.targetWordCount || 600;
+  // ~2 tokens per Chinese char + headroom for choices/thinking
+  const needed = Math.ceil(target * 2.2) + 360;
+  return Math.min(8192, Math.max(settings.params.maxTokens, needed));
+}
 
 function applyThemeToDocument(themeId: AppThemeId, fontSize: number) {
   const meta = getThemeMeta(themeId);
@@ -246,6 +299,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
   assets: [],
   activeNodes: [],
   activeMemories: [],
+  previousChapterExcerpt: '',
 
   screen: 'home',
   prevScreen: 'home',
@@ -269,6 +323,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
 
   stream: INITIAL_STREAM,
   choicesLoading: false,
+  directorDraftLoading: false,
   illustratingNodeId: null,
   illustratingStage: '',
   illustrationError: null,
@@ -349,15 +404,17 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
   openBook: async (bookId, openTheaterAfter = false) => {
     const book = get().books.find((b) => b.id === bookId) ?? (await repo.getBook(bookId));
     if (!book) return;
-    const [nodes, memories] = await Promise.all([
+    const [nodes, memories, previousChapterExcerpt] = await Promise.all([
       repo.listChapterNodes(book.id, book.activeChapterId),
       repo.listMemories(book.id),
+      loadPreviousChapterExcerpt(book),
     ]);
     set({
       activeBookId: book.id,
       focusBookId: book.id,
       activeNodes: nodes,
       activeMemories: memories,
+      previousChapterExcerpt,
       screen: 'reader',
       theaterOpen: openTheaterAfter,
       theaterIdx: 0,
@@ -376,7 +433,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
     const bookStats = Object.fromEntries(statsEntries);
 
     if (!activeBookId) {
-      set({ books, bookStats, activeNodes: [], activeMemories: [] });
+      set({ books, bookStats, activeNodes: [], activeMemories: [], previousChapterExcerpt: '' });
       return;
     }
     const activeBook = books.find((b) => b.id === activeBookId);
@@ -388,14 +445,16 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
         focusBookId: books[0]?.id ?? null,
         activeNodes: [],
         activeMemories: [],
+        previousChapterExcerpt: '',
       });
       return;
     }
-    const [nodes, memories] = await Promise.all([
+    const [nodes, memories, previousChapterExcerpt] = await Promise.all([
       repo.listChapterNodes(activeBook.id, activeBook.activeChapterId),
       repo.listMemories(activeBook.id),
+      loadPreviousChapterExcerpt(activeBook),
     ]);
-    set({ books, bookStats, activeNodes: nodes, activeMemories: memories });
+    set({ books, bookStats, activeNodes: nodes, activeMemories: memories, previousChapterExcerpt });
   },
 
   updateBook: async (book) => {
@@ -410,16 +469,18 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
     const statsEntries = await Promise.all(
       books.map(async (b) => [b.id, await repo.getBookStats(b)] as const)
     );
+    const deletingActive = get().activeBookId === bookId;
     set({
       books,
       bookStats: Object.fromEntries(statsEntries),
       focusBookId: books[0]?.id ?? null,
-      activeBookId: books[0]?.id ?? null,
-      activeNodes: [],
-      activeMemories: [],
-      screen: 'home',
-      theaterOpen: false,
-      tavernOpen: false,
+      activeBookId: deletingActive ? (books[0]?.id ?? null) : get().activeBookId,
+      activeNodes: deletingActive ? [] : get().activeNodes,
+      activeMemories: deletingActive ? [] : get().activeMemories,
+      previousChapterExcerpt: deletingActive ? '' : get().previousChapterExcerpt,
+      screen: deletingActive ? 'home' : get().screen,
+      theaterOpen: deletingActive ? false : get().theaterOpen,
+      tavernOpen: deletingActive ? false : get().tavernOpen,
     });
     get().showToast('已删除书目');
   },
@@ -429,10 +490,14 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
     if (!book) return;
     const updated = { ...book, activeChapterId: chapterId };
     await repo.saveBook(updated);
-    const nodes = await repo.listChapterNodes(updated.id, chapterId);
+    const [nodes, previousChapterExcerpt] = await Promise.all([
+      repo.listChapterNodes(updated.id, chapterId),
+      loadPreviousChapterExcerpt(updated),
+    ]);
     set({
       books: get().books.map((b) => (b.id === updated.id ? updated : b)),
       activeNodes: nodes,
+      previousChapterExcerpt,
       theaterIdx: 0,
       theaterAuto: false,
     });
@@ -441,13 +506,20 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
   addChapter: async (title) => {
     const bookId = get().activeBookId;
     if (!bookId) return;
+    const { settings, activeNodes } = get();
+    // Quietly archive previous chapter highlights into book-wide long-term memory before switching
+    if (settings.engine.autoSummary && activeNodes.length > 0) {
+      get().runAutoSummary(true).catch(() => {});
+    }
     const updated = await repo.addChapter(bookId, title);
+    const previousChapterExcerpt = await loadPreviousChapterExcerpt(updated);
     set({
       books: get().books.map((b) => (b.id === updated.id ? updated : b)),
       activeNodes: [],
+      previousChapterExcerpt,
       theaterIdx: 0,
     });
-    get().showToast(`已新建 ${updated.chapters[updated.chapters.length - 1].title}`);
+    get().showToast(`已新建 ${updated.chapters[updated.chapters.length - 1].title}（已承接上章记忆）`);
   },
 
   renameChapter: async (chapterId, title) => {
@@ -775,7 +847,15 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
   },
 
   generateChoices: async (silent = false) => {
-    const { settings, books, activeBookId, activeNodes, assets, activeMemories } = get();
+    const {
+      settings,
+      books,
+      activeBookId,
+      activeNodes,
+      assets,
+      activeMemories,
+      previousChapterExcerpt,
+    } = get();
     const book = books.find((b) => b.id === activeBookId);
     if (!book) return;
     const api = getEffectiveTextApi(settings, book);
@@ -795,6 +875,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
         book,
         chapterTitle: ch?.title,
         activePath,
+        previousChapterExcerpt,
         mountedAssets,
         memories: activeMemories,
         style,
@@ -803,7 +884,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       });
       const raw = await completeText(api, composed.messages, {
         ...settings.params,
-        maxTokens: 280,
+        maxTokens: 360,
         temp: 0.85,
       });
       const split = extractThinkingFromStream(raw, settings.engine.foldCoT);
@@ -823,8 +904,76 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
     }
   },
 
+  generateDirectorInstruction: async () => {
+    const {
+      settings,
+      books,
+      activeBookId,
+      activeNodes,
+      assets,
+      activeMemories,
+      previousChapterExcerpt,
+    } = get();
+    const book = books.find((b) => b.id === activeBookId);
+    if (!book) return null;
+    const api = getEffectiveTextApi(settings, book);
+    if (!api) {
+      get().showToast('请先在 API 连接池配置文本模型');
+      return null;
+    }
+
+    const ch = book.chapters.find((c) => c.id === book.activeChapterId);
+    const activePath = getActivePath(activeNodes, ch?.rootNodeId ?? null);
+    const mountedAssets = assets.filter((a) => book.mountedAssetIds.includes(a.id));
+    const style = getEffectiveStyle(settings, book);
+
+    set({ directorDraftLoading: true });
+    try {
+      const composed = composeNarrativePrompt({
+        book,
+        chapterTitle: ch?.title,
+        activePath,
+        previousChapterExcerpt,
+        mountedAssets,
+        memories: activeMemories,
+        style,
+        settings,
+        task: { type: 'suggest_instruction' },
+      });
+      const raw = await completeText(api, composed.messages, {
+        ...settings.params,
+        maxTokens: 280,
+        temp: 0.88,
+      });
+      const split = extractThinkingFromStream(raw, settings.engine.foldCoT);
+      const cleaned = split.visible
+        .replace(/^(续写指令|导演指令|下一步走向|指令|建议)\s*[:：]\s*/i, '')
+        .replace(/^[-*•\d.\s]+/, '')
+        .replace(/^["'“「『]+|["'”」』]+$/g, '')
+        .trim();
+      if (!cleaned) {
+        get().showToast('未能生成续写指令，请重试');
+        return null;
+      }
+      return cleaned;
+    } catch (err) {
+      get().showToast(`生成续写指令失败：${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    } finally {
+      set({ directorDraftLoading: false });
+    }
+  },
+
   runContinue: async (directorInstruction, opts) => {
-    const { settings, books, activeBookId, activeNodes, assets, activeMemories } = get();
+    const {
+      settings,
+      books,
+      activeBookId,
+      activeNodes,
+      assets,
+      activeMemories,
+      previousChapterExcerpt,
+    } = get();
     const book = books.find((b) => b.id === activeBookId);
     if (!book) return;
 
@@ -854,8 +1003,9 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       await get().updateBook({ ...book, currentChoices: [] });
     }
 
-    // In Tavern mode, record the user's message directly into the shared StoryTree first
-    if (opts?.appendUserBubble && directorInstruction?.trim()) {
+    // Record user input directly into the shared StoryTree so Novel/Theater/Tavern stay unified
+    const hasAppendedUser = Boolean(opts?.appendUserBubble && directorInstruction?.trim());
+    if (hasAppendedUser && directorInstruction?.trim()) {
       const persona = settings.personas.find((p) => p.active) ?? settings.personas[0];
       const userTurnId = makeId('turn');
       const appendedUser = await repo.appendNodeToChapter({
@@ -882,13 +1032,15 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       book,
       chapterTitle: ch?.title,
       activePath,
+      previousChapterExcerpt,
       mountedAssets,
       memories: activeMemories,
       style,
       settings,
       task: {
         type: 'continue',
-        directorInstruction: opts?.appendUserBubble ? undefined : directorInstruction,
+        directorInstruction: hasAppendedUser ? undefined : directorInstruction,
+        userAppended: hasAppendedUser,
         afterNodeId: anchorNodeId,
       },
     });
@@ -906,7 +1058,10 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
         thinkingText: '',
         inThinking: false,
         error: null,
-        lastRetryPayload: { mode: 'continue', directorInstruction },
+        lastRetryPayload: {
+          mode: 'continue',
+          directorInstruction: hasAppendedUser ? undefined : directorInstruction,
+        },
       },
     });
 
@@ -917,7 +1072,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       await streamTextCompletion({
         api,
         messages: composed.messages,
-        params: settings.params,
+        params: { ...settings.params, maxTokens: getEffectiveMaxTokens(settings) },
         isAdult: Boolean(settings.isAdult && book.adultMode !== false),
         signal: controller.signal,
         callbacks: {
@@ -1047,7 +1202,15 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
   },
 
   runRewriteTurn: async (firstNodeId, lastNodeId) => {
-    const { settings, books, activeBookId, activeNodes, assets, activeMemories } = get();
+    const {
+      settings,
+      books,
+      activeBookId,
+      activeNodes,
+      assets,
+      activeMemories,
+      previousChapterExcerpt,
+    } = get();
     const book = books.find((b) => b.id === activeBookId);
     if (!book) return;
     const api = getEffectiveTextApi(settings, book);
@@ -1077,6 +1240,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       book,
       chapterTitle: ch?.title,
       activePath,
+      previousChapterExcerpt,
       mountedAssets,
       memories: activeMemories,
       style,
@@ -1113,7 +1277,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       await streamTextCompletion({
         api,
         messages: composed.messages,
-        params: settings.params,
+        params: { ...settings.params, maxTokens: getEffectiveMaxTokens(settings) },
         isAdult: Boolean(settings.isAdult && book.adultMode !== false),
         signal: controller.signal,
         callbacks: {
@@ -1203,7 +1367,15 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
   },
 
   runRewriteNode: async (nodeId, instruction) => {
-    const { settings, books, activeBookId, activeNodes, assets, activeMemories } = get();
+    const {
+      settings,
+      books,
+      activeBookId,
+      activeNodes,
+      assets,
+      activeMemories,
+      previousChapterExcerpt,
+    } = get();
     const book = books.find((b) => b.id === activeBookId);
     if (!book) return;
     const api = getEffectiveTextApi(settings, book);
@@ -1227,6 +1399,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       book,
       chapterTitle: ch?.title,
       activePath,
+      previousChapterExcerpt,
       mountedAssets,
       memories: activeMemories,
       style,
@@ -1329,7 +1502,15 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
   },
 
   runForkBranchNode: async (nodeId, instruction) => {
-    const { settings, books, activeBookId, activeNodes, assets, activeMemories } = get();
+    const {
+      settings,
+      books,
+      activeBookId,
+      activeNodes,
+      assets,
+      activeMemories,
+      previousChapterExcerpt,
+    } = get();
     const book = books.find((b) => b.id === activeBookId);
     if (!book) return;
     const api = getEffectiveTextApi(settings, book);
@@ -1353,6 +1534,7 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       book,
       chapterTitle: ch?.title,
       activePath,
+      previousChapterExcerpt,
       mountedAssets,
       memories: activeMemories,
       style,
@@ -1384,7 +1566,11 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
       await streamTextCompletion({
         api,
         messages: composed.messages,
-        params: { ...settings.params, temp: Math.min(1.4, settings.params.temp + 0.12) },
+        params: {
+          ...settings.params,
+          maxTokens: getEffectiveMaxTokens(settings),
+          temp: Math.min(1.4, settings.params.temp + 0.12),
+        },
         isAdult: Boolean(settings.isAdult && book.adultMode !== false),
         signal: controller.signal,
         callbacks: {
@@ -1534,15 +1720,19 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
         onStage: (stage) => set({ illustratingStage: stage }),
       });
 
-      const blobId = await repo.putMediaBlob({
-        mimeType: result.mimeType,
-        blob: result.blob,
-        prompt: result.prompt,
-        modelName: imgApi.name,
-      });
+      let blobId: string | undefined;
+      if (result.blob) {
+        blobId = await repo.putMediaBlob({
+          mimeType: result.mimeType,
+          blob: result.blob,
+          prompt: result.prompt,
+          modelName: imgApi.name,
+        });
+      }
 
       const updated = await repo.updateVariant(node.id, node.activeVariantIdx, {
         illustrationBlobId: blobId,
+        illustrationUrl: result.remoteUrl,
         illustrationModel: imgApi.name,
         illustrationPrompt: result.prompt,
       });

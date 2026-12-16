@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useEchoStore } from '@/store/useEchoStore';
 import {
+  DETAIL_LEVEL_OPTIONS,
   getThemeMeta,
   READING_THEMES,
   THEMES,
@@ -27,6 +28,7 @@ import {
   IconTheme,
 } from '@/components/Icons';
 import type {
+  DetailLevel,
   EngineSettings,
   ImageApiConfig,
   ImageProtocol,
@@ -874,6 +876,118 @@ export const GlobalSettingsScreen: React.FC = () => {
                   </div>
                 ))}
               </div>
+
+              <div className="set-group-title" style={{ paddingTop: 4, paddingBottom: 0 }}>
+                小说篇幅与描写详细度
+              </div>
+              {(() => {
+                const targetWords = settings.engine.targetWordCount ?? 600;
+                const detailLevel: DetailLevel = settings.engine.detailLevel ?? 'balanced';
+                const activeDetailMeta =
+                  DETAIL_LEVEL_OPTIONS.find((d) => d.id === detailLevel) ?? DETAIL_LEVEL_OPTIONS[1];
+                return (
+                  <div
+                    className="glass-card"
+                    style={{
+                      padding: '14px 15px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 12,
+                    }}
+                  >
+                    <div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          fontSize: 12,
+                          marginBottom: 6,
+                        }}
+                      >
+                        <span style={{ color: 'var(--ink-muted)' }}>每次生成大致字数</span>
+                        <span style={{ fontWeight: 600, color: 'var(--accent)' }}>
+                          约 {targetWords} 字
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        className="glass-range"
+                        min={200}
+                        max={2500}
+                        step={100}
+                        value={targetWords}
+                        onChange={(e) =>
+                          updateSettings((s) => ({
+                            ...s,
+                            engine: { ...s.engine, targetWordCount: Number(e.target.value) },
+                          }))
+                        }
+                      />
+                      <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                        {[300, 600, 1000, 1800].map((wc) => (
+                          <button
+                            key={wc}
+                            type="button"
+                            onClick={() =>
+                              updateSettings((s) => ({
+                                ...s,
+                                engine: { ...s.engine, targetWordCount: wc },
+                              }))
+                            }
+                            className={
+                              targetWords === wc ? 'btn-primary tactile' : 'btn-glass tactile'
+                            }
+                            style={{ flex: 1, height: 26, fontSize: 11 }}
+                          >
+                            {wc}字
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div style={{ paddingTop: 10, borderTop: '0.5px solid var(--divider)' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          fontSize: 12,
+                          marginBottom: 7,
+                        }}
+                      >
+                        <span style={{ color: 'var(--ink-muted)' }}>描写详细程度</span>
+                        <span style={{ fontWeight: 600 }}>{activeDetailMeta.label}</span>
+                      </div>
+                      <div className="seg-track">
+                        {DETAIL_LEVEL_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              updateSettings((s) => ({
+                                ...s,
+                                engine: { ...s.engine, detailLevel: opt.id },
+                              }))
+                            }
+                            className={`seg-btn ${detailLevel === opt.id ? 'active' : ''}`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 11,
+                          color: 'var(--ink-muted)',
+                          marginTop: 6,
+                          lineHeight: 1.45,
+                        }}
+                      >
+                        {activeDetailMeta.desc}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="set-group-title" style={{ paddingTop: 4, paddingBottom: 0 }}>
                 叙事与记忆引擎

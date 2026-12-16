@@ -9,7 +9,13 @@ export const ConfirmDialog: React.FC = () => {
 
   return (
     <div className="dialog-backdrop" onClick={closeConfirm}>
-      <div className="dialog-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="dialog-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label={dialog.title}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>
           {dialog.title}
         </div>

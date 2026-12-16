@@ -1,7 +1,7 @@
 import React from 'react';
 import { useEchoStore } from '@/store/useEchoStore';
 import { AvatarCircle } from '@/components/Avatar';
-import { IconCycle, IconEchoMark, IconSettings } from '@/components/Icons';
+import { IconCycle, IconEchoMark, IconSettings, IconTrash } from '@/components/Icons';
 import { formatWordCount } from '@/core/narrative/storyTree';
 
 function getGreeting(): string {
@@ -25,6 +25,8 @@ export const HomeScreen: React.FC = () => {
   const focusBookId = useEchoStore((s) => s.focusBookId);
   const setScreen = useEchoStore((s) => s.setScreen);
   const openBook = useEchoStore((s) => s.openBook);
+  const deleteBook = useEchoStore((s) => s.deleteBook);
+  const openConfirm = useEchoStore((s) => s.openConfirm);
   const cycleFocusBook = useEchoStore((s) => s.cycleFocusBook);
   const setImportSheetOpen = useEchoStore((s) => s.setImportSheetOpen);
 
@@ -40,6 +42,17 @@ export const HomeScreen: React.FC = () => {
     settings.styles.find((s) => s.id === id)?.name ?? settings.styles[0]?.name ?? '电影白描';
 
   const findAsset = (id: string) => assets.find((a) => a.id === id) ?? null;
+
+  const confirmDeleteBook = (bookId: string, bookTitle: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    openConfirm({
+      title: '删除本书',
+      message: `确定永久删除《${bookTitle}》及其所有章节、分支与插画？`,
+      okLabel: '删除',
+      danger: true,
+      onConfirm: () => deleteBook(bookId),
+    });
+  };
 
   return (
     <section
@@ -235,18 +248,29 @@ export const HomeScreen: React.FC = () => {
                         </h2>
                         <span className="badge-default">{getStyleName(focus.styleId)}</span>
                       </div>
-                      {focus.presentCharIds.length > 0 && (
-                        <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
-                          {focus.presentCharIds.slice(0, 2).map((cid, i) => (
-                            <AvatarCircle
-                              key={cid}
-                              asset={findAsset(cid)}
-                              size={28}
-                              overlap={i > 0}
-                            />
-                          ))}
-                        </div>
-                      )}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                        {focus.presentCharIds.length > 0 && (
+                          <div style={{ display: 'flex', alignItems: 'center' }}>
+                            {focus.presentCharIds.slice(0, 2).map((cid, i) => (
+                              <AvatarCircle
+                                key={cid}
+                                asset={findAsset(cid)}
+                                size={28}
+                                overlap={i > 0}
+                              />
+                            ))}
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => confirmDeleteBook(focus.id, focus.title, e)}
+                          className="card-del-btn"
+                          title="删除本书"
+                          aria-label={`删除《${focus.title}》`}
+                        >
+                          <IconTrash size={13.5} />
+                        </button>
+                      </div>
                     </div>
 
                     <p
@@ -370,17 +394,26 @@ export const HomeScreen: React.FC = () => {
             {books.map((b) => {
               const stat = bookStats[b.id] ?? { words: 0, branches: 1, excerpt: '' };
               return (
-                <button
+                <div
                   key={b.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => openBook(b.id, false)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      openBook(b.id, false);
+                    }
+                  }}
                   className="glass-card tactile"
                   style={{
-                    padding: '14px 13px',
+                    padding: '13px 12px',
                     textAlign: 'left',
                     display: 'flex',
                     flexDirection: 'column',
                     justifyContent: 'space-between',
-                    minHeight: 122,
+                    minHeight: 124,
+                    cursor: 'pointer',
                   }}
                 >
                   <div>
@@ -389,21 +422,41 @@ export const HomeScreen: React.FC = () => {
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
-                        marginBottom: 8,
+                        gap: 4,
+                        marginBottom: 7,
                       }}
                     >
-                      <span style={{ fontSize: 10.5, color: 'var(--accent)', fontWeight: 500 }}>
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          color: 'var(--accent)',
+                          fontWeight: 500,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
                         {b.genre}
                       </span>
-                      <div style={{ display: 'flex', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
                         {b.presentCharIds.slice(0, 2).map((cid, i) => (
                           <AvatarCircle
                             key={cid}
                             asset={findAsset(cid)}
-                            size={20}
+                            size={19}
                             overlap={i > 0}
                           />
                         ))}
+                        <button
+                          type="button"
+                          onClick={(e) => confirmDeleteBook(b.id, b.title, e)}
+                          className="card-del-btn"
+                          style={{ width: 22, height: 22 }}
+                          title="删除本书"
+                          aria-label={`删除《${b.title}》`}
+                        >
+                          <IconTrash size={12.5} />
+                        </button>
                       </div>
                     </div>
                     <div
@@ -431,7 +484,7 @@ export const HomeScreen: React.FC = () => {
                     <span>{formatWordCount(stat.words)}</span>
                     <span>{b.progress}%</span>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -440,3 +493,4 @@ export const HomeScreen: React.FC = () => {
     </section>
   );
 };
+
