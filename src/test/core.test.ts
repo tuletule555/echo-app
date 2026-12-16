@@ -137,7 +137,7 @@ describe('Echo Local Repository & StoryTree', () => {
     expect(getActiveVariant(path[1]).text).toContain('指腹触到冰冷茶盏');
   });
 
-  it('exports single book in txt/md/json/zip and backs up with API key redaction', async () => {
+  it('exports single book in txt/md/json/zip and strictly excludes all API data from exports and backups', async () => {
     const settings = await testRepo.getSettings();
     settings.textApis.push({
       id: 'api-1',
@@ -150,6 +150,7 @@ describe('Echo Local Repository & StoryTree', () => {
       latency: '120ms',
       ok: true,
     });
+    settings.defaultTextApiId = 'api-1';
     await testRepo.saveSettings(settings);
 
     const { book } = await testRepo.createBookWithInitialParagraphs({
@@ -167,14 +168,34 @@ describe('Echo Local Repository & StoryTree', () => {
     expect(md.filename).toBe('孤驿残灯.md');
     expect(await md.blob.text()).toContain('# 孤驿残灯');
 
+    const jsonBook = await testRepo.exportBookData(book.id, 'json', 'full');
+    const jsonBookParsed = JSON.parse(await jsonBook.blob.text());
+    expect(jsonBookParsed.book.apiId).toBeNull();
+    expect(jsonBookParsed.book.imageApiId).toBeNull();
+
     const zipOut = await testRepo.exportBookData(book.id, 'zip', 'full');
     expect(zipOut.filename).toBe('孤驿残灯.echo.zip');
     expect(zipOut.blob.size).toBeGreaterThan(50);
 
-    const backup = await testRepo.exportFullBackup({ redactApiKeys: true, includeMedia: false });
-    const parsed = JSON.parse(await backup.blob.text());
-    expect(parsed.settings.textApis[0].key).toBe('');
+    const backup = await testRepo.exportFullBackup({ includeMedia: false });
+    const rawBackupText = await backup.blob.text();
+    expect(rawBackupText).not.toContain('sk-super-secret-1234');
+    expect(rawBackupText).not.toContain('api.openai.com');
+    const parsed = JSON.parse(rawBackupText);
+    expect(parsed.settings.textApis).toEqual([]);
+    expect(parsed.settings.imageApis).toEqual([]);
+    expect(parsed.settings.defaultTextApiId).toBeNull();
+    expect(parsed.settings.defaultImageApiId).toBeNull();
     expect(parsed.books).toHaveLength(1);
+    expect(parsed.books[0].apiId).toBeNull();
+
+    // Restoring backup must preserve existing local device API connection pool
+    const backupFile = new File([rawBackupText], backup.filename, { type: 'application/json' });
+    await testRepo.restoreFullBackupFromFile(backupFile);
+    const afterRestoreSettings = await testRepo.getSettings();
+    expect(afterRestoreSettings.textApis).toHaveLength(1);
+    expect(afterRestoreSettings.textApis[0].key).toBe('sk-super-secret-1234');
+    expect(afterRestoreSettings.defaultTextApiId).toBe('api-1');
   });
 });
 

@@ -742,7 +742,11 @@ export class EchoRepository {
       format: 'echo-tavern-v1',
       exportedAt: new Date().toISOString(),
       scope,
-      book,
+      book: {
+        ...book,
+        apiId: null,
+        imageApiId: null,
+      },
       nodes:
         scope === 'main'
           ? book.chapters.flatMap((ch) =>
@@ -822,26 +826,33 @@ export class EchoRepository {
     };
   }
 
-  async exportFullBackup(options: { redactApiKeys: boolean; includeMedia?: boolean }): Promise<{
+  async exportFullBackup(options: { includeMedia?: boolean } = {}): Promise<{
     filename: string;
     blob: Blob;
     mimeType: string;
   }> {
     const settings = await this.getSettings();
-    const safeSettings: GlobalSettings = options.redactApiKeys
-      ? {
-          ...settings,
-          textApis: settings.textApis.map((a) => ({ ...a, key: '' })),
-          imageApis: settings.imageApis.map((a) => ({ ...a, key: '' })),
-        }
-      : settings;
+    // Never export any API configs, endpoints, keys, or default API references
+    const safeSettings: GlobalSettings = {
+      ...settings,
+      textApis: [],
+      imageApis: [],
+      defaultTextApiId: null,
+      defaultImageApiId: null,
+    };
+
+    const rawBooks = await this.database.books.toArray();
+    const safeBooks: Book[] = rawBooks.map((b) => ({
+      ...b,
+      apiId: null,
+      imageApiId: null,
+    }));
 
     const payload = {
       format: 'echo-full-backup-v1',
       exportedAt: new Date().toISOString(),
-      redactedApiKeys: options.redactApiKeys,
       settings: safeSettings,
-      books: await this.database.books.toArray(),
+      books: safeBooks,
       storyNodes: await this.database.storyNodes.toArray(),
       memories: await this.database.memories.toArray(),
       tavernSessions: await this.database.tavernSessions.toArray(),
@@ -938,14 +949,40 @@ export class EchoRepository {
       throw new Error('备份文件格式无效');
     }
 
-    const books = parsed.books as Book[];
+    const currentSettings = await this.getSettings();
+    const books = (parsed.books as Book[]).map((b) => ({
+      ...b,
+      apiId: null,
+      imageApiId: null,
+    }));
     const storyNodes = (Array.isArray(parsed.storyNodes) ? parsed.storyNodes : []) as StoryNode[];
     const memories = (Array.isArray(parsed.memories) ? parsed.memories : []) as MemoryEntry[];
     const tavernSessions = (
       Array.isArray(parsed.tavernSessions) ? parsed.tavernSessions : []
     ) as TavernSession[];
     const assets = (Array.isArray(parsed.assets) ? parsed.assets : []) as Asset[];
-    const settings = (parsed.settings as GlobalSettings | undefined) ?? createDefaultGlobalSettings();
+    const importedSettings =
+      (parsed.settings as Partial<GlobalSettings> | undefined) ?? createDefaultGlobalSettings();
+    const defaults = createDefaultGlobalSettings();
+
+    // Preserve local device API connection pool when restoring a backup
+    const mergedSettings: GlobalSettings = {
+      ...defaults,
+      ...importedSettings,
+      id: 'singleton',
+      engine: {
+        ...defaults.engine,
+        ...(importedSettings.engine ?? {}),
+      },
+      params: {
+        ...defaults.params,
+        ...(importedSettings.params ?? {}),
+      },
+      textApis: currentSettings.textApis,
+      imageApis: currentSettings.imageApis,
+      defaultTextApiId: currentSettings.defaultTextApiId,
+      defaultImageApiId: currentSettings.defaultImageApiId,
+    };
 
     await this.database.transaction(
       'rw',
@@ -966,7 +1003,7 @@ export class EchoRepository {
         await this.database.assets.clear();
         await this.database.mediaBlobs.clear();
 
-        await this.database.settings.put({ ...settings, id: 'singleton' });
+        await this.database.settings.put(mergedSettings);
         if (books.length) await this.database.books.bulkPut(books);
         if (storyNodes.length) await this.database.storyNodes.bulkPut(storyNodes);
         if (memories.length) await this.database.memories.bulkPut(memories);

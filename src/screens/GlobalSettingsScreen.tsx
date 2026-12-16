@@ -107,8 +107,7 @@ export const GlobalSettingsScreen: React.FC = () => {
   const [pName, setPName] = useState('');
   const [pBio, setPBio] = useState('');
 
-  // Backup options & book export sheet
-  const [redactKeys, setRedactKeys] = useState(true);
+  // Book export sheet
   const [exportTargetBookId, setExportTargetBookId] = useState<string | null>(null);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -1251,37 +1250,19 @@ export const GlobalSettingsScreen: React.FC = () => {
               <div className="set-group-title" style={{ paddingTop: 6, paddingBottom: 0 }}>
                 全量本地备份与迁移
               </div>
-              <div
-                className="glass-card"
-                style={{
-                  padding: '13px 15px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 10,
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 13, fontWeight: 500 }}>导出时脱敏隐藏 API 密钥</div>
-                  <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                    分享给他人或云盘存档时建议开启，避免密钥泄漏
-                  </div>
-                </div>
-                <div
-                  onClick={() => setRedactKeys((v) => !v)}
-                  className={`switch ${redactKeys ? 'active' : ''}`}
-                />
+              <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', padding: '0 6px', lineHeight: 1.55 }}>
+                备份仅包含书目、分支、资产、记忆与外观设置，不会导出任何 API 连接与密钥；恢复备份时也会保留本机已配置的 API。
               </div>
 
               <button
-                onClick={() => exportFullBackup(redactKeys, false)}
+                onClick={() => exportFullBackup(false)}
                 className="btn-glass tactile"
                 style={{ height: 42, fontSize: 13 }}
               >
                 导出轻量本地备份 (.json)
               </button>
               <button
-                onClick={() => exportFullBackup(redactKeys, true)}
+                onClick={() => exportFullBackup(true)}
                 className="btn-primary tactile"
                 style={{ height: 44, fontSize: 13 }}
               >

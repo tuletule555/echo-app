@@ -187,7 +187,7 @@ interface EchoStore {
 
   // Export & Backup
   exportBook: (bookId: string, fmt: ExportFormat, scope: ExportScope) => Promise<void>;
-  exportFullBackup: (redactApiKeys: boolean, includeMedia: boolean) => Promise<void>;
+  exportFullBackup: (includeMedia: boolean) => Promise<void>;
   restoreBackupFile: (file: File) => Promise<void>;
   clearAllLocalData: () => Promise<void>;
 }
@@ -1847,8 +1847,8 @@ export const useEchoStore = create<EchoStore>((set, get) => ({
     get().showToast(`已导出 ${out.filename}`);
   },
 
-  exportFullBackup: async (redactApiKeys, includeMedia) => {
-    const out = await repo.exportFullBackup({ redactApiKeys, includeMedia });
+  exportFullBackup: async (includeMedia) => {
+    const out = await repo.exportFullBackup({ includeMedia });
     await saveOrShareFile(out.filename, out.blob, out.mimeType);
     get().showToast(`已导出 ${out.filename}`);
   },
